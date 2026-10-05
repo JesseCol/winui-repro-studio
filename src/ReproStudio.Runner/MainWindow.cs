@@ -147,9 +147,9 @@ public sealed partial class MainWindow : Window
         logGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         logGrid.Children.Add(logHeader);
         logGrid.Children.Add(logBorder);
-        Grid.SetRow(logGrid, 3);
+        Grid.SetRow(logGrid, 2);
 
-        Grid.SetRow(_errorBar, 4);
+        Grid.SetRow(_errorBar, 3);
 
         var versionText = new TextBlock
         {
@@ -168,23 +168,40 @@ public sealed partial class MainWindow : Window
         var versions = new StackPanel();
         versions.Children.Add(_apiText);
         versions.Children.Add(versionText);
-        Grid.SetRow(versions, 5);
+        Grid.SetRow(versions, 4);
+
+        var controls = new Grid
+        {
+            Background = TryGetBrush("LayerFillColorDefaultBrush"),
+        };
+        AutomationProperties.SetName(controls, "ReproStudio controls");
+        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var toolbar = BuildToolbar();
+        controls.Children.Add(toolbar);
+        Grid.SetRow(_toolbarErrorBar, 1);
+        controls.Children.Add(_toolbarErrorBar);
+        controls.Children.Add(logGrid);
+        controls.Children.Add(_errorBar);
+        controls.Children.Add(versions);
+
+        var controlsBorder = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderBrush = TryGetBrush("CardStrokeColorDefaultBrush"),
+            Child = controls,
+        };
+        AutomationProperties.SetName(controlsBorder, "Built-in ReproStudio controls");
+        Grid.SetRow(controlsBorder, 1);
 
         var root = new Grid { Background = TryGetBrush("ApplicationPageBackgroundThemeBrush") };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.Children.Add(BuildToolbar());
-        Grid.SetRow(_toolbarErrorBar, 1);
-        root.Children.Add(_toolbarErrorBar);
-        Grid.SetRow(_stage, 2);
         root.Children.Add(_stage);
-        root.Children.Add(logGrid);
-        root.Children.Add(_errorBar);
-        root.Children.Add(versions);
+        root.Children.Add(controlsBorder);
         return root;
     }
 

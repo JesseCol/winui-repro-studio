@@ -114,7 +114,9 @@ version numbers will differ.
 
 ## Runner toolbar
 
-The preview's toolbar is outside your repro's XAML:
+The repro content starts at the top of the client area. A bordered built-in
+control section sits below it, with the toolbar at the top of that section.
+These controls are outside your repro's XAML:
 
 - **Pin** toggles Windows' actual always-on-top state. It is a user preference,
   not repro content: saves and legacy `// topmost:` comments do not affect it.
