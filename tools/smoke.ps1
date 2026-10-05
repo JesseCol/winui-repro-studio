@@ -286,6 +286,9 @@ function Assert-Capture($Match, [string] $Png) {
     Assert ($Match.Request.pair.winUiSha256 -match '^[0-9a-f]{64}$') `
         'SDK/API metadata must identify actual managed WinUI content.'
     Assert $result.renderSucceeded "Render failed: $($result.renderError)"
+    if ($result.schemaVersion -ge 2) {
+        Assert $result.executionSucceeded "Execution failed: $($result.executionError)"
+    }
     Assert (-not $result.captureError) "Capture failed: $($result.captureError)"
     Assert ($result.screenshotPath -eq $Png) "Wrong screenshot path in $($Match.Path)."
     Assert ($result.captureMethod -in @('Windows.Graphics.Capture', 'RenderTargetBitmap')) `
@@ -353,6 +356,81 @@ class Repro
         </Grid>
         """;
     static void Setup(FrameworkElement root) { $setup }
+}
+"@
+    [IO.File]::WriteAllText($Path, $source)
+}
+
+function Write-ProbeFixture(
+    [string] $Path,
+    [ValidateSet('Success', 'Failure', 'InvalidContract', 'Timeout')]
+    [string] $Mode = 'Success') {
+    $probe = switch ($Mode) {
+        'Success' {
+@'
+    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    {
+        if (!context.Root.IsLoaded || context.Root.XamlRoot is null)
+            throw new InvalidOperationException("Probe started before the root was ready.");
+        if (!context.DispatcherQueue.HasThreadAccess)
+            throw new InvalidOperationException("Probe did not start on the UI thread.");
+        await Task.Delay(100, cancellationToken);
+        if (!context.DispatcherQueue.HasThreadAccess)
+            throw new InvalidOperationException("Probe did not resume on the UI thread.");
+        ((Grid)context.Root).Background = new SolidColorBrush(
+            Microsoft.UI.ColorHelper.FromArgb(255, 34, 102, 204));
+        Log("Probe fixture completed.");
+    }
+'@
+        }
+        'Failure' {
+@'
+    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        throw new InvalidOperationException("Expected probe failure.");
+    }
+'@
+        }
+        'InvalidContract' {
+@'
+    static Task<bool> ProbeAsync(ReproContext context, CancellationToken cancellationToken) =>
+        Task.FromResult(true);
+'@
+        }
+        'Timeout' {
+@'
+    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken.None);
+    }
+'@
+        }
+    }
+
+    $source = @"
+// repro: Probe fixture
+// wasdk: $WasdkVersion
+// packaged: no
+class Repro
+{
+    const string Xaml = """
+        <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              Width="400" Height="260" Background="#CC2244">
+            <TextBlock Text="Probe" Foreground="White" FontSize="28"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Grid>
+        """;
+
+    static void Setup(ReproContext context)
+    {
+        if (context.Root.IsLoaded)
+            throw new InvalidOperationException("Setup ran after the root was attached.");
+        if (context.RequestId == Guid.Empty)
+            throw new InvalidOperationException("Setup received no request ID.");
+    }
+
+$probe
 }
 "@
     [IO.File]::WriteAllText($Path, $source)
@@ -446,6 +524,72 @@ try {
                 'No-file launch did not select the bundled hello.cs.'
         }
 
+        $null = Run-Case 'probe completion stops visible Runner' {
+            $fixture = Join-Path $workspace 'probe success.cs'
+            Write-ProbeFixture $fixture
+            $run = Start-Logged 'probe-success' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run
+            $match = Get-Result $run
+            Assert ($null -ne $match) 'Successful probe did not publish a result.'
+            Assert ($match.Result.executionKind -eq 'Probe' -and
+                $match.Result.executionSucceeded -and $match.Result.probeSucceeded) `
+                "Successful probe returned an unexpected result: $($match.Result | ConvertTo-Json -Compress)"
+            Assert ((Read-Log $run) -match 'probe completed') 'CLI did not report probe completion.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'probe screenshot uses post-probe state' {
+            $fixture = Join-Path $workspace 'probe screenshot.cs'
+            Write-ProbeFixture $fixture
+            $run = Run-OneShot 'probe-screenshot' $exe @($fixture) `
+                (Join-Path $workspace 'cache') '#2266CC'
+            $match = Get-Result $run
+            Assert ($match.Result.executionKind -eq 'Probe' -and $match.Result.probeSucceeded) `
+                'Screenshot request did not complete the probe before capture.'
+        }
+
+        $null = Run-Case 'probe failure returns nonzero and stops Runner' {
+            $fixture = Join-Path $workspace 'probe failure.cs'
+            Write-ProbeFixture $fixture -Mode Failure
+            $run = Start-Logged 'probe-failure' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run -Expected 1
+            $match = Get-Result $run
+            Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe' -and
+                -not $match.Result.executionSucceeded -and -not $match.Result.probeSucceeded) `
+                'Failed probe did not publish a failed probe result.'
+            Assert ((Read-Log $run) -match 'Expected probe failure') `
+                'CLI did not surface the probe exception.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'invalid probe contract returns nonzero' {
+            $fixture = Join-Path $workspace 'probe invalid contract.cs'
+            Write-ProbeFixture $fixture -Mode InvalidContract
+            $run = Start-Logged 'probe-contract' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run -Expected 1
+            $match = Get-Result $run
+            Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe' -and
+                $match.Result.failureKind -eq 'Contract') `
+                'Malformed ProbeAsync was not reported as a probe contract failure.'
+            Assert ((Read-Log $run) -match 'static Task ProbeAsync') `
+                'CLI did not surface the expected ProbeAsync signature.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'probe timeout stops unresponsive Runner' {
+            $fixture = Join-Path $workspace 'probe timeout.cs'
+            Write-ProbeFixture $fixture -Mode Timeout
+            $run = Start-Logged 'probe-timeout' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch', '--timeout', '2')
+            Wait-Exit $run -Expected 1 -Seconds 15
+            Assert ((Read-Log $run) -match 'within 2 seconds') `
+                'CLI did not report the configured probe timeout.'
+            Assert-NoRunner
+        }
+
         $null = Run-Case 'save and reload in the same Runner' {
             $fixture = Join-Path $workspace 'repro with spaces.cs'
             $png = Join-Path $workspace 'watch capture.png'
@@ -511,13 +655,34 @@ try {
         if (-not $SkipPackaging) {
             $null = Run-Case 'portable package and staged render' {
                 $outputRoot = Join-Path $workspace 'portable'
+                $relativeOutputRoot = $outputRoot.Substring($repo.Length + 1)
+                $packageName = 'smoke-package'
                 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+                $unsafeName = 'existing-user-directory'
+                $unsafeStage = Join-Path $outputRoot $unsafeName
+                New-Item -ItemType Directory -Path $unsafeStage -Force | Out-Null
+                $sentinel = Join-Path $unsafeStage 'keep.txt'
+                Set-Content -LiteralPath $sentinel -Value 'do not delete'
+                $unsafe = Start-Logged 'pack-safety' $powershell @('-NoProfile', '-NonInteractive',
+                    '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $repo 'pack.ps1'),
+                    '-NoZip', '-OutputRoot', $relativeOutputRoot, '-PackageName', $unsafeName,
+                    '-Configuration', $Configuration, '-Platform', $Platform)
+                Wait-Exit $unsafe -Expected 1
+                Assert (Test-Path -LiteralPath $sentinel -PathType Leaf) `
+                    'Packing deleted an existing directory that it did not own.'
+                Assert ((Read-Log $unsafe) -match 'Refusing to replace') `
+                    'Packing did not explain why it rejected an unowned directory.'
+
                 $pack = Start-Logged 'pack' $powershell @('-NoProfile', '-NonInteractive',
                     '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $repo 'pack.ps1'),
-                    '-NoZip', '-OutputRoot', $outputRoot, '-Configuration', $Configuration, '-Platform', $Platform)
+                    '-NoZip', '-OutputRoot', $relativeOutputRoot, '-PackageName', $packageName,
+                    '-Configuration', $Configuration, '-Platform', $Platform)
                 Wait-Exit $pack -Seconds 900
-                $stage = Join-Path $outputRoot "ReproStudio-$Platform"
+                $stage = Join-Path $outputRoot $packageName
                 Assert-Layout $stage
+                Assert (Test-Path -LiteralPath (Join-Path $stage '.reprostudio-package') -PathType Leaf) `
+                    'Portable package ownership marker is missing.'
                 foreach ($relative in @('README.md', 'READ-ME-FIRST.txt', 'docs\guide.md',
                     'docs\how-it-works.md', 'docs\images\workflow-overview.png', 'samples\hello.cs')) {
                     Assert (Test-Path -LiteralPath (Join-Path $stage $relative) -PathType Leaf) `
