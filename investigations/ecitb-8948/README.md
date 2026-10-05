@@ -10,6 +10,60 @@ re-take those numbers against a candidate fix.
 
 [issue]: https://github.com/microsoft/microsoft-ui-xaml/issues/8948
 
+## Simple visual repro (RS5)
+
+`ecitb-visual.cs` opens a separate dark subject window and provides controls for:
+
+- `Window.ExtendsContentIntoTitleBar` or
+  `AppWindow.TitleBar.ExtendsContentIntoTitleBar`
+- ECITB enabled or disabled
+- no DWM call, zero margins, a one-pixel top margin, the system top-frame
+  margin, full glass, or custom left/right/top/bottom margins
+- applying the selected margins before first activation or later
+
+The repro enables `AlignExtendsContentIntoTitleBarBehavior` (change ID 8948)
+before XAML starts. Older WinUI builds that do not recognize the change ID log
+the failure and continue with their default behavior.
+
+```powershell
+.\ReproStudio.exe investigations\ecitb-8948\ecitb-visual.cs
+```
+
+Use **Recreate subject** between cases so an earlier DWM call cannot affect the
+next result. Keep the subject restored, not maximized. Inspect all four borders,
+then click the controller to make the subject inactive and compare again.
+
+`DwmExtendFrameIntoClientArea` has no getter and writes all four margins. The
+status text records the last values this repro applied, but it cannot report
+margins set by another component.
+
+The file pins WASDK 2.3.1 and disables automatic private payloads. For a private
+build, pass `--payload <folder>` explicitly after taking a stock reading.
+Use the visible desktop, not `--headless` or a XAML-only screenshot.
+
+For an offline xcopy bundle, run `.\pack.ps1 -Preprovision 2.3.1 -NoZip` on the
+development machine and copy the entire `out\ReproStudio-x64` folder to the VM.
+No SDK or .NET installation is needed on RS5 (Windows 10 1809, build 17763).
+
+### Window-only High Contrast comparison
+
+`window-hc-minimal.cs` creates a separate subject using only
+`Window.ExtendsContentIntoTitleBar`. It makes no DWM calls. Set
+`WINUI_HC_OUTPUT` to an existing output directory. The repro writes `ready.json`
+with both window handles and the loaded native WinUI DLL's path, version, and
+SHA-256 hash.
+
+Use `--wasdk 2.3.1 --sdk match --payload none --no-watch` for the stock reading.
+For the private reading, set `WINUI_HC_VARIANT=minimal` and use
+`--winui <complete-package.nupkg> --sdk match --payload none --no-watch`, without
+a WASDK override. The launch hook enables `FixWindowTopBorder` (8948) before
+XAML starts. The CLI exits after launch; the Runner remains open.
+
+Apply High Contrast Black before launch. Activate the subject for the active
+reading and the controller for the inactive reading. Capture screen pixels,
+not `PrintWindow` or the XAML-only fallback. Enlarge crops with nearest-neighbor
+scaling, and restore the original contrast setting and system colors afterward.
+
 ## The two harnesses ask different questions
 
 | File | Question |
