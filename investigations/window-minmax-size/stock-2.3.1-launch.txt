@@ -1,0 +1,22 @@
+ReproStudio
+  file      D:\winui-repro-studio\investigations\window-minmax-size\constraints.cs
+  cache     C:\Users\jecollin\AppData\Local\winui-repro-app
+  runner    D:\winui-repro-studio\out\Debug\x64\runner-base  (portable)
+  runner log C:\Users\jecollin\AppData\Local\Temp\winui-repro-app\runner.log
+
+> provision
+  API choice match
+  wasdk     2.3.1
+  packaged  no
+  . Resolving API match; native 2.3.1; net10.0-windows10.0.26100.0/win-x64...
+  . Prepared API: WASDK 2.3.1; native: WASDK 2.3.1; win-x64; managed WinUI 3.0.0.2607
+  ready: C:\Users\jecollin\AppData\Local\winui-repro-app\versions\pair-v2-6a082ab7bb2871b8e99b9b56-e2082376add29b312403af8a\ReproStudio.Runner.exe
+  API/SDK   WASDK 2.3.1
+  native    WASDK 2.3.1
+  managed   Microsoft.WinUI 3.0.0.2607  win-x64
+
+> launch
+  running (unpackaged), pid 23100
+
+  Runner left running. Re-run to pick up edits.
+  Edit and save: D:\winui-repro-studio\investigations\window-minmax-size\constraints.cs

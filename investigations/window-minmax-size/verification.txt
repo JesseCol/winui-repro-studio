@@ -1,0 +1,6 @@
+stock-2.5.1-run1.jsonl: 22 cases, 184 snapshots, 492 assertions passed.
+OS: Microsoft Windows NT 10.0.26689.0; architecture: X64; measured DPI: 96.
+Experimental Window sizing properties available: {"Width":false,"Height":false,"MinWidth":false,"MinHeight":false,"MaxWidth":false,"MaxHeight":false}.
+stock-2.3.1-run1.jsonl: 22 cases, 184 snapshots, 492 assertions passed.
+OS: Microsoft Windows NT 10.0.26689.0; architecture: X64; measured DPI: 96.
+Experimental Window sizing properties available: {"Width":false,"Height":false,"MinWidth":false,"MinHeight":false,"MaxWidth":false,"MaxHeight":false}.
