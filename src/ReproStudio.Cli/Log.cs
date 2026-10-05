@@ -18,11 +18,11 @@ public static class Log
     /// <summary>The one-line banner at the top of a run.</summary>
     public static void Banner(string text) => Write(text, ConsoleColor.White);
 
-    /// <summary>A section heading, e.g. <c>&gt; provision</c>.</summary>
+    /// <summary>A section heading, e.g. <c>== prepare runner ==</c>.</summary>
     public static void Step(string text)
     {
         Console.WriteLine();
-        Write("> " + text, ConsoleColor.Cyan);
+        Write("== " + text + " ==", ConsoleColor.Cyan);
     }
 
     /// <summary>An aligned label/value line, with an optional dimmed note after the value.</summary>

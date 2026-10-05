@@ -215,9 +215,12 @@ internal sealed partial class ReproSession : IDisposable
                     return success ? 0 : 1;
                 }
 
-                Log.Blank();
-                Log.Ok("Runner left running. Re-run to pick up edits.");
-                PrintEditPath();
+                if (!_options.Headless)
+                {
+                    Log.Blank();
+                    Log.Ok("Runner left running. Re-run to pick up edits.");
+                    PrintEditPath();
+                }
                 return success ? 0 : 1;
             }
 
@@ -419,7 +422,7 @@ internal sealed partial class ReproSession : IDisposable
     {
         if (firstRun)
         {
-            Log.Step("provision");
+            Log.Step("prepare runner");
             Log.Field("API choice", plan.Sdk);
             if (plan.Version is not null)
             {

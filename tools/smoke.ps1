@@ -520,8 +520,13 @@ try {
 
         $null = Run-Case 'default hello headless PNG' {
             $run = Run-OneShot 'default-hello' $exe
-            Assert ((Read-Log $run).Contains((Join-Path $appDirectory 'samples\hello.cs'))) `
+            $log = Read-Log $run
+            Assert ($log.Contains((Join-Path $appDirectory 'samples\hello.cs'))) `
                 'No-file launch did not select the bundled hello.cs.'
+            Assert ($log -match '(?m)^== prepare runner ==\r?$' -and $log -notmatch '(?m)^> ') `
+                'Section headings still use the selector-like greater-than prefix.'
+            Assert ($log -notmatch 'Runner left running') `
+                'Headless completion incorrectly claimed that the Runner was left running.'
         }
 
         $null = Run-Case 'probe completion stops visible Runner' {
