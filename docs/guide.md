@@ -171,9 +171,11 @@ replace a repro's render error.
 .\pack.ps1
 ```
 
-That produces `out\ReproStudio-x64.zip`. Unzip it anywhere on the target
-machine and run it. The zip includes the samples, this `docs` folder, and
-`README.md`, so the guide and its relative links are available offline:
+That produces `out\packages\ReproStudio-x64.zip` and the directly copyable
+`out\packages\ReproStudio-x64\` folder. Use `-PackageName issue-1234` to give
+a bundle a specific name. Unzip or copy it anywhere on the target machine and
+run it. The bundle includes the samples, this `docs` folder, and `README.md`, so
+the guide and its relative links are available offline:
 
 ```powershell
 .\ReproStudio.exe
@@ -218,7 +220,8 @@ standalone commands and do not launch a preview.
 | `--prerelease` | Include prerelease versions when resolving and listing. |
 | `--headless` | Cloak the Runner and save `ReproStudio.png` in the invoking working directory after each render. |
 | `--screenshot <path.png>` | Choose a screenshot path, relative to the invoking working directory. Also works without `--headless`. |
-| `--no-watch` | Skip watching. With headless capture, wait for the image and stop the Runner; otherwise leave the visible Runner running. |
+| `--timeout <seconds>` | Maximum time for rendering, `ProbeAsync`, and capture. Defaults to 60. |
+| `--no-watch` | Skip watching. A probe waits for completion and stops the Runner. An interactive visible repro remains open. |
 | `--provision-only` | Prepare the runner, then exit without launching. Warms the cache. |
 | `--clear-cache` | Delete provisioned runners first (downloads are kept). |
 | `--list` | List available WASDK versions and exit. |
@@ -372,7 +375,7 @@ screenshot: C:\my-repro\ReproStudio.png (Windows.Graphics.Capture)
 
 Render failures are reported even if the error panel can be captured.
 One-shot capture returns `1` for render/capture failure,
-an early crash, or no completed result within 60 seconds. An older PNG may
+an early crash, or no completed result within the configured timeout. An older PNG may
 remain after a failed capture; the CLI will not report it as a new success.
 Watching stays alive after a bad edit so saving a correction can recover.
 
@@ -470,6 +473,9 @@ runs a specific build, use `--winui`.
 
 ## Test a WinUI repo build
 
+For a portable bundle with all dependencies cached, see
+[Local WinUI builds on RS5](offline-local-winui.md).
+
 This is the path to use for a real WinUI build. In the WinUI repo:
 
 ```
@@ -542,7 +548,7 @@ names the package, the version, and every source it tried.
 
 Start by copying [`samples/hello.cs`](../samples/hello.cs). A repro is an ordinary
 C# file with optional `// key: value` headers, a required `Xaml` string literal,
-and an optional `Setup` method:
+and optional lifecycle methods:
 
 ```csharp
 // repro: My cool bug
@@ -559,10 +565,10 @@ class Repro
         </StackPanel>
         """;
 
-    static void Setup(FrameworkElement root, Window window)
+    static void Setup(ReproContext context)
     {
         Log("Loaded from file.");
-        if (root.FindName("HelloButton") is Button button)
+        if (context.Root.FindName("HelloButton") is Button button)
         {
             button.Click += (s, e) => button.Content = "Clicked!";
         }
@@ -575,6 +581,36 @@ fail with `CS8805`. The runner imports common WinUI namespaces for you.
 
 Every header key is optional. See the [file format](../samples/README.md#the-format-in-one-breath)
 for all keys and which ones update live or restart the runner.
+
+### Run an awaited one-shot probe
+
+Use the exact `ProbeAsync` signature for finite work that must finish before the
+CLI exits:
+
+```csharp
+static async Task ProbeAsync(
+    ReproContext context,
+    CancellationToken cancellationToken)
+{
+    await Task.Delay(100, cancellationToken);
+    Log($"Final width: {context.Root.ActualWidth}");
+}
+```
+
+The Runner calls `Setup` before attaching the root. It then attaches the root,
+waits for `Loaded`, a non-null `XamlRoot`, and initial layout, and awaits
+`ProbeAsync` on the UI thread. This does not imply that a compositor frame,
+animation, image, or DWM update has settled; await the event or delay needed by
+the behavior being measured.
+
+With `--no-watch`, a probe keeps the CLI attached until it completes, throws,
+crashes, or reaches `--timeout`. The CLI then stops that Runner. A requested
+screenshot is captured after the probe completes. In watch mode, each save
+cancels the old request and runs the new probe in the same Runner.
+
+`ReproContext` exposes the parsed `Root`, host `Window`, UI `DispatcherQueue`,
+and correlated `RequestId`. Existing `Setup(FrameworkElement)`, `Setup(Window)`,
+and `Setup(FrameworkElement, Window)` signatures remain supported.
 
 **Only run repros you trust.** The Runner compiles and runs their C# with your
 permissions and no sandbox.

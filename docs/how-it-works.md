@@ -290,18 +290,20 @@ without delete sharing can block the writer's atomic replacement on Windows.
 So "switch WASDK version" is really just "launch a different Runner exe watching
 the same request file." No rebuild. Nice and dumb.
 
-Each host write assigns a new `Snippet.RequestId`. When `--screenshot` is passed
-to the Runner, it writes `request.result.json` atomically after rendering and
-capture. `RunnerResult` records the request ID, render success/error, PNG path,
-capture method, fallback reason, and capture error separately. The CLI ignores
-results for older requests so a stale PNG or error cannot satisfy a newer run.
+Each host write assigns a new `Snippet.RequestId`. The Runner writes a terminal
+`request.result.json` for the current request when it completes, whether or not
+capture was requested. A request superseded by a newer save publishes no result,
+and a process killed for a hard timeout cannot publish one. `RunnerResult` records
+interactive/probe mode, execution and phase failures, probe completion, and
+optional PNG details. The CLI ignores results for older requests so a stale
+completion, PNG, or error cannot satisfy a newer run.
 
 `--headless` and the absolute `--screenshot` path travel as launch arguments in
 both packaged and unpackaged modes, not as repro headers. The CLI supplies a
 default image path in its own working directory for headless runs. It reports
-capture results while watching, and waits for the matching result in one-shot
-mode. A headless one-shot always stops its Runner; the existing visible
-no-watch mode leaves its window alive.
+results while watching, and waits for the matching result in no-watch mode.
+A completed probe and a headless one-shot stop their Runner. A successful visible
+interactive no-watch run leaves its window alive.
 
 ## Rendering a snippet
 
@@ -386,9 +388,16 @@ generation from ordinary C# errors. Only locations in the user's syntax tree
 have the prepended-usings offset subtracted; generated files and the in-memory
 request list retain their own filenames and coordinates.
 
-**3. Wire it up.** We reflect over the compiled assembly for a `public static`
-method named `Setup`, and call it. Parameters are filled by type, so any of
-these work:
+**3. Resolve and run setup.** We reflect over the compiled assembly for at most
+one static `Setup` method. The canonical signature is:
+
+```csharp
+static void Setup(ReproContext context) { ... }
+```
+
+It runs on the XAML thread before the repro root is attached. The context carries
+the root, Window, DispatcherQueue, and request ID. Existing parameter-by-type
+signatures remain supported:
 
 ```csharp
 static void Setup(FrameworkElement root)             { ... }
@@ -396,9 +405,28 @@ static void Setup(Window window)                     { ... }
 static void Setup(FrameworkElement root, Window win) { ... }
 ```
 
-`root` is the parsed XAML tree, so your C# can find elements and hook up events.
+`root` is the parsed XAML tree, so setup can find elements and hook up events.
 
-Any failure is tagged by phase (`xaml`, `csharp-compile`, or `runtime`), shown
+**4. Attach and optionally run a probe.** The exact, reserved probe signature is:
+
+```csharp
+static Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+```
+
+Any method named `ProbeAsync` with another signature is a contract error. The
+Runner attaches the root, waits for `Loaded`, a non-null `XamlRoot`, and
+`UpdateLayout`, then invokes and awaits the method on the XAML thread. That
+readiness point does not promise compositor presentation. A requested screenshot
+uses its stronger composition/capture synchronization after probe completion.
+
+New requests cancel the previous request token and execution is serialized, so
+two snippet assemblies do not mutate the same Window concurrently. The CLI owns
+the hard `--timeout`; if a probe blocks the UI thread or ignores cancellation,
+the CLI stops the Runner. In watch mode, a timeout retires the Runner and the
+next save launches a fresh one.
+
+Any failure is tagged by phase (`xaml`, `csharp-compile`, `contract`, `setup`,
+`load`, `probe`, `capture`, or `runtime`), shown
 in an InfoBar, and appended with full diagnostics to
 `%TEMP%\winui-repro-app\runner.log`. Compile errors even get their line numbers
 fixed up so they match your snippet, not the prepended usings.

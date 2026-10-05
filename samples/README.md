@@ -28,6 +28,8 @@ the pinned teaching examples use WASDK 2.x.
 |---|---|
 | [hello.cs](hello.cs) | A feature quick tour, XAML, a button wired up in `Setup`, and a generated Win32 call for a dark title bar on Windows 11. |
 | [counter.cs](counter.cs) | C# driving the XAML (a click counter), plus `theme: Dark`. |
+| [one-shot-probe.cs](one-shot-probe.cs) | An awaited `ProbeAsync` that runs after loading and layout, then lets the CLI stop the Runner. |
+| [fullscreen-startup.cs](fullscreen-startup.cs) | A new WinUI window with the AppWindow FullScreen presenter set before its first `Activate()`. Escape or the close button returns to the preview. |
 | [full-header.cs](full-header.cs) | Launch and display headers, annotated. Good starting point for a new repro. |
 | [pinvoke.cs](pinvoke.cs) | Your own `using` directives and `[DllImport]`. Gets the HWND and calls into `dwmapi`. |
 | [cswin32.cs](cswin32.cs) | `// win32:` generates bindings with CsWin32. Reads the window rectangle and DPI. |
@@ -59,7 +61,7 @@ file instead. Keep the `class Repro` wrapper and `const string Xaml` literal.
 class Repro
 {
     const string Xaml = """ <StackPanel/> """;
-    static void Setup(FrameworkElement root, Window window) { /* your logic */ }
+    static void Setup(ReproContext context) { /* synchronous setup */ }
 }
 ```
 
@@ -87,6 +89,35 @@ Legacy `// topmost:` comments are ignored and left untouched.
 
 > These files aren't part of any project - they're inputs to the tool, compiled at
 > runtime by the runner. Only open repros you trust; the runner has no sandbox.
+
+## Lifecycle methods
+
+| Member | When it runs | Use it for |
+|---|---|---|
+| `OnProcessLaunch()` | Before WinUI starts; changing it relaunches the process | Process-wide state that must precede XAML initialization |
+| `Setup(ReproContext)` | Every render, on the UI thread, before the repro root is attached | Data, event handlers, and synchronous initialization |
+| `ProbeAsync(ReproContext, CancellationToken)` | After attachment, `Loaded`, `XamlRoot`, and initial layout | Finite actions, waits, and measurements |
+
+The exact probe signature is:
+
+```csharp
+static async Task ProbeAsync(
+    ReproContext context,
+    CancellationToken cancellationToken)
+{
+    await Task.Delay(100, cancellationToken);
+    Log($"Width: {context.Root.ActualWidth}");
+}
+```
+
+Its presence selects probe behavior. With `--no-watch`, the CLI waits for the
+task, reports exceptions or timeout, then stops the Runner. In watch mode, the
+Runner stays open and runs the probe again after each save. A requested screenshot
+is taken after successful probe completion.
+
+`ReproContext` supplies `Root`, `Window`, `DispatcherQueue`, and `RequestId`.
+Existing `Setup(FrameworkElement)`, `Setup(Window)`, and
+`Setup(FrameworkElement, Window)` repros remain supported.
 
 ## Writing your own
 

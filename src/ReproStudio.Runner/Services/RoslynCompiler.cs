@@ -33,6 +33,8 @@ public sealed class RoslynCompiler
 {
     private const string Usings = """
         using System;
+        using System.Threading;
+        using System.Threading.Tasks;
         using Microsoft.UI.Xaml;
         using Microsoft.UI.Xaml.Controls;
         using Microsoft.UI.Xaml.Controls.Primitives;
@@ -41,6 +43,7 @@ public sealed class RoslynCompiler
         using Microsoft.UI.Xaml.Input;
         using Microsoft.UI.Windowing;
         using Windows.Graphics;
+        using ReproStudio_Runner;
         using static ReproStudio_Runner.ReproApi;
 
         """;

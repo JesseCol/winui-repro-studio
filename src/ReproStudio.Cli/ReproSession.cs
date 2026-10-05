@@ -28,12 +28,11 @@ internal sealed partial class ReproSession : IDisposable
 
     private static readonly TimeSpan KeyboardPollInterval = TimeSpan.FromMilliseconds(100);
 
-    private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(60);
-
     private readonly CliOptions _options;
     private readonly AppLayout _layout;
     private readonly string _filePath;
     private readonly string? _screenshotPath;
+    private readonly TimeSpan _executionTimeout;
 
     private readonly RunnerProvisioner _provisioner;
     private readonly RunnerHost _host;
@@ -70,9 +69,10 @@ internal sealed partial class ReproSession : IDisposable
     private long _logOffset;
     private Guid _requestId;
     private string _requestSourceText = string.Empty;
-    private Guid _reportedCapture;
-    private Guid _timedOutCapture;
-    private long _captureDeadline;
+    private Guid _reportedResult;
+    private Guid _timedOutResult;
+    private long _requestDeadline;
+    private bool _leaveRunnerRunning;
 
     public ReproSession(CliOptions options, AppLayout layout)
     {
@@ -87,6 +87,7 @@ internal sealed partial class ReproSession : IDisposable
         _screenshotPath = options.Screenshot is { } screenshot
             ? Path.GetFullPath(screenshot)
             : options.Headless ? Path.GetFullPath("ReproStudio.png") : null;
+        _executionTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
 
         // A nuget.config next to the repro file is honoured, so a repro can travel with
         // the feed it needs (an internal WinUI feed, say).
@@ -187,21 +188,41 @@ internal sealed partial class ReproSession : IDisposable
 
         if (!_options.Watch)
         {
-            if (!_options.ProvisionOnly && _screenshotPath is not null)
+            if (!_options.ProvisionOnly)
             {
-                bool captured = await WaitForCaptureAsync().ConfigureAwait(false);
-                if (_options.Headless)
+                RunnerResult? result = await WaitForResultAsync().ConfigureAwait(false);
+                if (result is null)
                 {
                     _host.Stop();
-                    Log.Detail("Headless runner stopped.");
+                    return 1;
                 }
-                return captured ? 0 : 1;
+
+                bool success = ReportResult(result);
+                bool isProbe = string.Equals(
+                    result.ExecutionKind, "Probe", StringComparison.OrdinalIgnoreCase);
+                if (isProbe || _options.Headless)
+                {
+                    _host.Stop();
+                    Log.Detail(isProbe ? "Probe runner stopped." : "Headless runner stopped.");
+                }
+                else
+                {
+                    _leaveRunnerRunning = true;
+                }
+
+                if (isProbe)
+                {
+                    return success ? 0 : 1;
+                }
+
+                Log.Blank();
+                Log.Ok("Runner left running. Re-run to pick up edits.");
+                PrintEditPath();
+                return success ? 0 : 1;
             }
 
             Log.Blank();
-            Log.Ok(_options.ProvisionOnly
-                ? "Runner ready. Nothing launched."
-                : "Runner left running. Re-run to pick up edits.");
+            Log.Ok("Runner ready. Nothing launched.");
             PrintEditPath();
             return 0;
         }
@@ -218,46 +239,70 @@ internal sealed partial class ReproSession : IDisposable
         return 0;
     }
 
-    private async Task<bool> WaitForCaptureAsync()
+    private async Task<RunnerResult?> WaitForResultAsync()
     {
-        long deadline = Environment.TickCount64 + (long)CaptureTimeout.TotalMilliseconds;
+        long deadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
         while (Environment.TickCount64 < deadline)
         {
             _ct.ThrowIfCancellationRequested();
-            if (ReadCurrentCapture() is { } result)
+            if (ReadCurrentResult() is { } result)
             {
-                return ReportCapture(result);
+                return result;
             }
 
             if (_host.ProcessId is null)
             {
-                Log.Error("The runner exited before completing the screenshot.");
+                Log.Error("The runner exited before completing the request.");
                 ReportRunnerLog();
-                return false;
+                return null;
             }
 
             await Task.Delay(100, _ct).ConfigureAwait(false);
         }
 
-        Log.Error("The runner did not complete rendering and capture within 60 seconds.");
+        Log.Error($"The runner did not complete the request within {_options.TimeoutSeconds} seconds.");
         Log.Detail("Expected result: " + _host.ResultPath);
         ReportRunnerLog();
-        return false;
+        return null;
     }
 
-    private RunnerResult? ReadCurrentCapture()
+    private RunnerResult? ReadCurrentResult()
     {
         RunnerResult? result = _host.ReadResult();
         return result?.RequestId == _requestId ? result : null;
     }
 
-    private bool ReportCapture(RunnerResult result)
+    private bool ReportResult(RunnerResult result)
     {
-        _reportedCapture = result.RequestId;
-        bool success = result.RenderSucceeded;
-        if (!success)
+        _reportedResult = result.RequestId;
+        bool success = result.SchemaVersion >= 2
+            ? result.ExecutionSucceeded
+            : result.RenderSucceeded;
+        if (!result.RenderSucceeded)
         {
             Log.Error("Render failed: " + (result.RenderError ?? "The runner supplied no error detail."));
+        }
+        else if (result.ProbeSucceeded == false)
+        {
+            Log.Error("Probe failed: " + (result.ProbeError
+                ?? result.ExecutionError
+                ?? "The runner supplied no error detail."));
+        }
+        else if (!success)
+        {
+            Log.Error((result.FailureKind ?? "Execution") + " failed: "
+                + (result.ExecutionError ?? "The runner supplied no error detail."));
+        }
+
+        if (string.Equals(result.ExecutionKind, "Probe", StringComparison.OrdinalIgnoreCase)
+            && success)
+        {
+            Log.Ok("probe completed");
+        }
+
+        if (_screenshotPath is null)
+        {
+            return success;
         }
 
         if (result.CaptureWarning is { Length: > 0 } warning)
@@ -295,8 +340,8 @@ internal sealed partial class ReproSession : IDisposable
         _debounce?.Dispose();
         _gate.Dispose();
 
-        // Only a visible no-watch runner is meant to outlive us.
-        if (_options.Watch || _options.Headless)
+        // Only a completed visible interactive no-watch Runner may outlive us.
+        if (!_leaveRunnerRunning)
         {
             _host.Dispose();
         }
@@ -357,7 +402,7 @@ internal sealed partial class ReproSession : IDisposable
             // The header commit's watcher event must not render twice after a UI restart.
             if (isHeaderNotification) return true;
             WriteRenderRequest(snippet, text);
-            _captureDeadline = Environment.TickCount64 + (long)CaptureTimeout.TotalMilliseconds;
+            _requestDeadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
             Log.Event("pushed" + (parsed.Title is { Length: > 0 } t ? "  " + t : string.Empty));
             return true;
         }
@@ -488,7 +533,7 @@ internal sealed partial class ReproSession : IDisposable
 
         _running = plan;
         _runningPair = snippet.Pair;
-        _captureDeadline = Environment.TickCount64 + (long)CaptureTimeout.TotalMilliseconds;
+        _requestDeadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
 
         string mode = result.ModeNote.Trim();
         if (firstRun)
@@ -919,19 +964,22 @@ internal sealed partial class ReproSession : IDisposable
 
                 try
                 {
-                    if (_screenshotPath is not null && _requestId != _reportedCapture)
+                    if (_requestId != _reportedResult)
                     {
-                        if (ReadCurrentCapture() is { } result)
+                        if (ReadCurrentResult() is { } result)
                         {
-                            ReportCapture(result);
+                            ReportResult(result);
                         }
                         else if (_running is not null && _host.ProcessId is not null
-                            && now >= _captureDeadline && _timedOutCapture != _requestId)
+                            && now >= _requestDeadline && _timedOutResult != _requestId)
                         {
-                            _timedOutCapture = _requestId;
-                            Log.Error("The runner did not complete rendering and capture within 60 seconds.");
+                            _timedOutResult = _requestId;
+                            Log.Error(
+                                $"The runner did not complete the request within {_options.TimeoutSeconds} seconds.");
                             Log.Detail("Expected result: " + _host.ResultPath);
-                            Log.Detail("Still watching; save the repro to retry.");
+                            Log.Detail("Stopping the unresponsive Runner. Save the repro to retry.");
+                            _host.Stop();
+                            _running = null;
                         }
                     }
 

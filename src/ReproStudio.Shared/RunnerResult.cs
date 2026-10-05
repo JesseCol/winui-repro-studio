@@ -1,13 +1,30 @@
 namespace ReproStudio.Shared;
 
-/// <summary>A completed render and screenshot, correlated with its original request.</summary>
+/// <summary>A completed Runner request, correlated with its original request.</summary>
 public sealed class RunnerResult
 {
+    public int SchemaVersion { get; set; } = 2;
+
     public Guid RequestId { get; set; }
+
+    /// <summary>Interactive or Probe.</summary>
+    public string ExecutionKind { get; set; } = "Interactive";
+
+    public bool ExecutionSucceeded { get; set; }
+
+    /// <summary>Xaml, Compile, Contract, Setup, Load, Probe, Capture, or Runtime.</summary>
+    public string? FailureKind { get; set; }
+
+    public string? ExecutionError { get; set; }
 
     public bool RenderSucceeded { get; set; }
 
     public string? RenderError { get; set; }
+
+    /// <summary>Null for interactive requests, otherwise whether ProbeAsync completed.</summary>
+    public bool? ProbeSucceeded { get; set; }
+
+    public string? ProbeError { get; set; }
 
     public string? ScreenshotPath { get; set; }
 

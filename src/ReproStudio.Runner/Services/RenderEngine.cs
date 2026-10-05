@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Markup;
 using ReproStudio.Shared;
@@ -22,22 +23,38 @@ public sealed class RenderResult
 
     public string? Diagnostic { get; init; }
 
-    public static RenderResult Ok(object root) => new() { Success = true, Root = root };
+    public bool IsProbe { get; init; }
 
-    public static RenderResult Fail(string phase, string error, string? diagnostic = null) =>
+    public ReproContext? Context { get; init; }
+
+    internal MethodInfo? ProbeMethod { get; init; }
+
+    public static RenderResult Ok(object root, ReproContext? context, MethodInfo? probeMethod) =>
+        new()
+        {
+            Success = true,
+            Root = root,
+            Context = context,
+            ProbeMethod = probeMethod,
+            IsProbe = probeMethod is not null,
+        };
+
+    public static RenderResult Fail(
+        string phase, string error, string? diagnostic = null, bool isProbe = false) =>
         new()
         {
             Success = false,
             Phase = phase,
             Error = error,
             Diagnostic = diagnostic ?? error,
+            IsProbe = isProbe,
         };
 }
 
 /// <summary>
-/// Turns a <see cref="Snippet"/> into a live UI tree: parse the XAML, then (if
-/// present) compile the C# and call its static Setup(FrameworkElement root) so it
-/// can wire up handlers and data on the parsed tree.
+/// Turns a <see cref="Snippet"/> into a live UI tree and resolves its lifecycle
+/// methods. Setup runs before attachment. ProbeAsync is invoked separately after
+/// the Runner attaches and lays out the root.
 /// </summary>
 public sealed class RenderEngine
 {
@@ -62,7 +79,7 @@ public sealed class RenderEngine
 
         if (string.IsNullOrWhiteSpace(snippet.CSharp))
         {
-            return RenderResult.Ok(root);
+            return RenderResult.Ok(root, null, null);
         }
 
         CompileResult compiled = _compiler.Compile(snippet.CSharp!);
@@ -73,39 +90,140 @@ public sealed class RenderEngine
 
         try
         {
-            InvokeSetup(compiled.Assembly!, root, window);
+            LifecycleMethods lifecycle = ResolveLifecycle(compiled.Assembly!);
+            ReproContext? context = null;
+            if (lifecycle.UsesContext)
+            {
+                if (root is not FrameworkElement element)
+                {
+                    return RenderResult.Fail(
+                        "contract",
+                        "Setup(ReproContext) and ProbeAsync require the XAML root to be a FrameworkElement.",
+                        isProbe: lifecycle.Probe is not null);
+                }
+
+                context = new ReproContext(element, window, snippet.RequestId);
+            }
+
+            InvokeSetup(lifecycle.Setup, root, window, context);
+            return RenderResult.Ok(root, context, lifecycle.Probe);
         }
 #pragma warning disable CA1031 // Arbitrary user code: surface runtime failures as an error.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Exception actual = ex.InnerException ?? ex;
-            return RenderResult.Fail("runtime", DescribeException(actual), actual.ToString());
+            Exception actual = Unwrap(ex);
+            string phase = ex is ReproContractException ? "contract" : "setup";
+            return RenderResult.Fail(
+                phase,
+                DescribeException(actual),
+                actual.ToString(),
+                ex is ReproContractException { IsProbeContract: true });
         }
-
-        return RenderResult.Ok(root);
     }
 
-    /// <summary>
-    /// Finds the snippet's static Setup method and calls it, filling each
-    /// parameter by type: a Window parameter gets the runner window, and a
-    /// FrameworkElement (or compatible) parameter gets the parsed root. So all of
-    /// Setup(root), Setup(window), and Setup(root, window) work.
-    /// </summary>
-    private static void InvokeSetup(Assembly assembly, object root, Window window)
+    public async Task RunProbeAsync(RenderResult render, CancellationToken cancellationToken)
     {
-        foreach (Type type in assembly.GetTypes())
+        ArgumentNullException.ThrowIfNull(render);
+        MethodInfo probe = render.ProbeMethod
+            ?? throw new InvalidOperationException("The render has no ProbeAsync method.");
+        ReproContext context = render.Context
+            ?? throw new InvalidOperationException("The probe has no ReproContext.");
+
+        try
         {
-            MethodInfo? setup = type.GetMethod(
-                "Setup",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            if (setup is null)
+            object? value = probe.Invoke(null, new object?[] { context, cancellationToken });
+            if (value is not Task task)
             {
-                continue;
+                throw new InvalidOperationException("ProbeAsync returned null instead of a Task.");
             }
 
-            ParameterInfo[] parameters = setup.GetParameters();
-            var args = new object?[parameters.Length];
+            await task;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+        }
+    }
+
+    private static LifecycleMethods ResolveLifecycle(Assembly assembly)
+    {
+        MethodInfo[] declared = assembly.GetTypes()
+            .SelectMany(type => type.GetMethods(
+                BindingFlags.Public | BindingFlags.NonPublic
+                | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            .ToArray();
+
+        MethodInfo[] namedProbes = declared
+            .Where(method => method.Name == "ProbeAsync")
+            .ToArray();
+        MethodInfo? probe = null;
+        if (namedProbes.Length > 0)
+        {
+            if (namedProbes.Length != 1 || !IsProbeMethod(namedProbes[0]))
+            {
+                throw new ReproContractException(
+                    "ProbeAsync must be exactly one non-generic static Task "
+                    + "ProbeAsync(ReproContext, CancellationToken) method.",
+                    isProbeContract: true);
+            }
+
+            probe = namedProbes[0];
+        }
+
+        MethodInfo[] setups = declared
+            .Where(method => method.Name == "Setup" && method.IsStatic)
+            .ToArray();
+        if (setups.Length > 1)
+        {
+            throw new ReproContractException(
+                $"Expected at most one static Setup method, but found {setups.Length}.",
+                isProbeContract: probe is not null);
+        }
+
+        MethodInfo? setup = setups.SingleOrDefault();
+        if (setup is not null && setup.ReturnType != typeof(void))
+        {
+            throw new ReproContractException(
+                "Setup must return void.",
+                isProbeContract: probe is not null);
+        }
+
+        bool setupUsesContext = setup is not null
+            && setup.GetParameters() is [ParameterInfo parameter]
+            && parameter.ParameterType == typeof(ReproContext);
+        return new LifecycleMethods(setup, probe, setupUsesContext || probe is not null);
+    }
+
+    private static bool IsProbeMethod(MethodInfo method)
+    {
+        ParameterInfo[] parameters = method.GetParameters();
+        return method.IsStatic
+            && !method.IsGenericMethodDefinition
+            && method.ReturnType == typeof(Task)
+            && parameters.Length == 2
+            && parameters[0].ParameterType == typeof(ReproContext)
+            && parameters[1].ParameterType == typeof(CancellationToken);
+    }
+
+    private static void InvokeSetup(
+        MethodInfo? setup, object root, Window window, ReproContext? context)
+    {
+        if (setup is null)
+        {
+            return;
+        }
+
+        ParameterInfo[] parameters = setup.GetParameters();
+        object?[] args;
+        if (parameters is [ParameterInfo parameter]
+            && parameter.ParameterType == typeof(ReproContext))
+        {
+            args = new object?[] { context };
+        }
+        else
+        {
+            args = new object?[parameters.Length];
             for (int i = 0; i < parameters.Length; i++)
             {
                 Type parameterType = parameters[i].ParameterType;
@@ -113,13 +231,40 @@ public sealed class RenderEngine
                     : parameterType.IsInstanceOfType(root) ? root
                     : null;
             }
+        }
 
+        try
+        {
             setup.Invoke(null, args);
-            return;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
         }
     }
 
-    private static string DescribeException(Exception ex)
+    private static Exception Unwrap(Exception ex) =>
+        ex is TargetInvocationException { InnerException: not null } invocation
+            ? invocation.InnerException!
+            : ex;
+
+    private sealed record LifecycleMethods(
+        MethodInfo? Setup,
+        MethodInfo? Probe,
+        bool UsesContext);
+
+    private sealed class ReproContractException : Exception
+    {
+        public ReproContractException(string message, bool isProbeContract = false)
+            : base(message)
+        {
+            IsProbeContract = isProbeContract;
+        }
+
+        public bool IsProbeContract { get; }
+    }
+
+    public static string DescribeException(Exception ex)
     {
         string message = string.IsNullOrWhiteSpace(ex.Message) ? "(no message)" : ex.Message;
         return $"{ex.GetType().FullName} (HRESULT 0x{ex.HResult:X8}): {message}";

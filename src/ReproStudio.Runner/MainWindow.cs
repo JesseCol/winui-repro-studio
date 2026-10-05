@@ -36,8 +36,8 @@ public sealed partial class MainWindow : Window
     private bool _topmost;
     private bool _closed;
     private long _renderGeneration;
-    private CancellationTokenSource? _captureCancellation;
-    private Task? _captureTask;
+    private CancellationTokenSource? _requestCancellation;
+    private Task? _requestTask;
 
     public MainWindow(string? requestPath, RunnerBounds? bounds, bool isHeadless = false, string? screenshotPath = null)
     {
@@ -104,11 +104,11 @@ public sealed partial class MainWindow : Window
             _closed = true;
             CloseToolbar();
             Activated -= OnActivated;
-            _captureCancellation?.Cancel();
+            _requestCancellation?.Cancel();
             _debounceTimer.Stop();
             _watcher?.Dispose();
             ReproApi.LogSink = null;
-            if (_screenshotCapture is not null) _ = CloseCaptureAsync();
+            _ = CloseRequestResourcesAsync();
         };
 
         // Setting IsAlwaysOnTop before the window is shown doesn't stick, so re-apply
@@ -123,7 +123,9 @@ public sealed partial class MainWindow : Window
         }
 
         StartWatching(_requestPath);
-        LoadAndRender();
+        // OnLaunched shows the Window after this constructor returns. Defer the
+        // first request so a probe can reliably await a loaded, attached root.
+        DispatcherQueue.TryEnqueue(LoadAndRender);
     }
 
     private Grid BuildLayout()
@@ -264,7 +266,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_closed) return;
-            _captureCancellation?.Cancel();
+            _requestCancellation?.Cancel();
             _debounceTimer.Stop();
             _debounceTimer.Start();
         });
@@ -285,24 +287,22 @@ public sealed partial class MainWindow : Window
         }
 
         UpdateToolbar(snippet);
-        _captureCancellation?.Cancel();
+        _requestCancellation?.Cancel();
         long generation = ++_renderGeneration;
         if (_isHeadless && !VerifyHeadlessMode()) return;
-        if (_screenshotCapture is not null)
-        {
-            var cancellation = new CancellationTokenSource();
-            _captureCancellation = cancellation;
-            _captureTask = CaptureAndReportAsync(snippet, generation, cancellation, _captureTask);
-        }
-        else
-        {
-            RenderSnippet(snippet);
-        }
+        var cancellation = new CancellationTokenSource();
+        _requestCancellation = cancellation;
+        _requestTask = ExecuteRequestAsync(snippet, generation, cancellation, _requestTask);
     }
 
-    private RunnerResult RenderSnippet(Snippet snippet)
+    private async Task<RunnerResult> RenderSnippetAsync(
+        Snippet snippet, CancellationToken cancellationToken)
     {
-        var response = new RunnerResult { RequestId = snippet.RequestId };
+        var response = new RunnerResult
+        {
+            RequestId = snippet.RequestId,
+            ExecutionKind = "Interactive",
+        };
         try
         {
             ClearLog();
@@ -310,12 +310,47 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException("The running managed projection does not match the provisioned SDK/API pair. Restart using the host; refusing to compile against a different SDK.");
             ApplyWindowOptions(snippet);
             RenderResult result = _engine.Render(snippet, this);
+            response.ExecutionKind = result.IsProbe ? "Probe" : "Interactive";
             if (result.Success)
             {
+                ApplyHostOptions(snippet, result.Root);
                 _stage.Content = result.Root;
-                ApplyHostOptions(snippet);
                 HideError();
                 response.RenderSucceeded = true;
+                if (result.IsProbe)
+                {
+                    try
+                    {
+                        await WaitForProbeReadyAsync(
+                            result.Context!.Root, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        return FailExecution(response, "Load", ex);
+                    }
+
+                    try
+                    {
+                        response.ProbeSucceeded = false;
+                        await _engine.RunProbeAsync(result, cancellationToken);
+                        response.ProbeSucceeded = true;
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        response.ProbeError = RenderEngine.DescribeException(ex);
+                        return FailExecution(response, "Probe", ex);
+                    }
+                }
+
+                response.ExecutionSucceeded = true;
             }
             else
             {
@@ -327,7 +362,20 @@ public sealed partial class MainWindow : Window
                 string detail = (result.Error ?? "Unknown error.") + "\n" + LoadedSdk.Context(snippet);
                 ShowError(result.Phase, detail);
                 response.RenderError = $"{result.Phase}: {detail}";
+                response.FailureKind = result.Phase switch
+                {
+                    "xaml" => "Xaml",
+                    "csharp-compile" => "Compile",
+                    "contract" => "Contract",
+                    "setup" => "Setup",
+                    _ => "Runtime",
+                };
+                response.ExecutionError = response.RenderError;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
 #pragma warning disable CA1031 // Last-resort guard: a reload must never crash the runner.
         catch (Exception ex)
@@ -337,46 +385,64 @@ public sealed partial class MainWindow : Window
             if (_screenshotPath is not null) _stage.Content = null;
             ShowError("runtime", ex.Message);
             response.RenderError = "runtime: " + ex.Message + "\n" + LoadedSdk.Context(snippet);
+            response.FailureKind = "Runtime";
+            response.ExecutionError = response.RenderError;
         }
 
         return response;
     }
 
-    private async Task CaptureAndReportAsync(
-        Snippet snippet, long generation, CancellationTokenSource cancellation, Task? previousCapture)
+    private async Task ExecuteRequestAsync(
+        Snippet snippet, long generation, CancellationTokenSource cancellation, Task? previousRequest)
     {
         Guid requestId = snippet.RequestId;
         string? temporaryPath = null;
         try
         {
-            // Keep a single WGC session active while scenes change. Serialize readers
-            // so a superseded request cannot consume the new render's frame.
-            if (previousCapture is not null) await previousCapture;
-            previousCapture = null;
+            // Never let two generated assemblies mutate the same Window concurrently.
+            if (previousRequest is not null) await previousRequest;
+            previousRequest = null;
             cancellation.Token.ThrowIfCancellationRequested();
-            await _screenshotCapture!.PrepareForRenderAsync(Content as FrameworkElement, cancellation.Token);
-            if (!IsCurrentCapture(requestId, generation)) return;
+            if (_screenshotCapture is not null)
+            {
+                // Keep WGC running before the repro changes the scene.
+                await _screenshotCapture.PrepareForRenderAsync(
+                    Content as FrameworkElement, cancellation.Token);
+            }
+
+            if (!IsCurrentRequest(requestId, generation)) return;
             if (_isHeadless && !VerifyHeadlessMode()) return;
-            RunnerResult result = RenderSnippet(snippet);
-            CrashLog.Log($"Request {requestId}: render {(result.RenderSucceeded ? "succeeded" : "failed: " + result.RenderError)}; capturing.");
-            Screenshot? screenshot = null;
-            try
-            {
-                if (_isHeadless && !VerifyHeadlessMode()) return;
-                if (Content is not FrameworkElement root)
-                {
-                    throw new InvalidOperationException("Runner Window.Content is not a FrameworkElement.");
-                }
+            RunnerResult result = await RenderSnippetAsync(snippet, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (!IsCurrentRequest(requestId, generation)) return;
 
-                screenshot = await _screenshotCapture.CaptureAsync(root, cancellation.Token);
-            }
-            catch (Exception ex) when (CaptureFailures.IsExpected(ex))
+            Screenshot? screenshot = null;
+            if (_screenshotCapture is not null)
             {
-                result.CaptureError = CaptureFailures.Describe(ex);
+                try
+                {
+                    if (_isHeadless && !VerifyHeadlessMode()) return;
+                    if (Content is not FrameworkElement root)
+                    {
+                        throw new InvalidOperationException("Runner Window.Content is not a FrameworkElement.");
+                    }
+
+                    screenshot = await _screenshotCapture.CaptureAsync(root, cancellation.Token);
+                }
+                catch (Exception ex) when (CaptureFailures.IsExpected(ex))
+                {
+                    result.CaptureError = CaptureFailures.Describe(ex);
+                    if (result.ExecutionSucceeded)
+                    {
+                        result.ExecutionSucceeded = false;
+                        result.FailureKind = "Capture";
+                        result.ExecutionError = result.CaptureError;
+                    }
+                }
             }
 
             cancellation.Token.ThrowIfCancellationRequested();
-            if (!IsCurrentCapture(requestId, generation)) return;
+            if (!IsCurrentRequest(requestId, generation)) return;
             if (screenshot is not null)
             {
                 result.CaptureWarning = screenshot.Warning;
@@ -388,7 +454,7 @@ public sealed partial class MainWindow : Window
                     temporaryPath = _screenshotPath + ".tmp-" + Guid.NewGuid().ToString("N");
                     await File.WriteAllBytesAsync(temporaryPath, screenshot.Png, cancellation.Token);
                     cancellation.Token.ThrowIfCancellationRequested();
-                    if (!IsCurrentCapture(requestId, generation)) return;
+                    if (!IsCurrentRequest(requestId, generation)) return;
                     if (_isHeadless && !VerifyHeadlessMode()) return;
                     File.Move(temporaryPath, _screenshotPath!, overwrite: true);
                     temporaryPath = null;
@@ -399,22 +465,28 @@ public sealed partial class MainWindow : Window
                 {
                     // A bad output path is not a WGC failure. Never recapture with RTB.
                     result.CaptureError = "PNG output failed: " + CaptureFailures.Describe(ex);
+                    if (result.ExecutionSucceeded)
+                    {
+                        result.ExecutionSucceeded = false;
+                        result.FailureKind = "Capture";
+                        result.ExecutionError = result.CaptureError;
+                    }
                 }
             }
 
-            if (!IsCurrentCapture(requestId, generation)) return;
+            if (!IsCurrentRequest(requestId, generation)) return;
             if (!await PublishResultAsync(result, generation, cancellation.Token)) return;
-            CrashLog.Log(result.CaptureError is null
-                ? $"Request {requestId}: PNG saved via {result.CaptureMethod}: {result.ScreenshotPath}"
-                : $"Request {requestId}: capture failed: {result.CaptureError}");
+            CrashLog.Log(result.ExecutionSucceeded
+                ? $"Request {requestId}: {result.ExecutionKind} completed."
+                : $"Request {requestId}: {result.FailureKind} failed: {result.ExecutionError}");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            CrashLog.Log($"Request {requestId}: capture superseded or Runner closed; no result published.");
+            CrashLog.Log($"Request {requestId}: superseded or Runner closed; no result published.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            CrashLog.Log($"Request {requestId}: cannot publish capture result: {ex}");
+            CrashLog.Log($"Request {requestId}: cannot publish result: {ex}");
         }
         finally
         {
@@ -430,7 +502,7 @@ public sealed partial class MainWindow : Window
                 }
             }
 
-            if (ReferenceEquals(_captureCancellation, cancellation)) _captureCancellation = null;
+            if (ReferenceEquals(_requestCancellation, cancellation)) _requestCancellation = null;
             cancellation.Dispose();
         }
     }
@@ -440,7 +512,7 @@ public sealed partial class MainWindow : Window
         for (int attempt = 0; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsCurrentCapture(result.RequestId, generation)) return false;
+            if (!IsCurrentRequest(result.RequestId, generation)) return false;
             try
             {
                 RunnerResultIo.WriteAtomic(RunnerResultIo.GetPath(_requestPath!), result);
@@ -455,17 +527,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task CloseCaptureAsync()
+    private async Task CloseRequestResourcesAsync()
     {
         try
         {
             try
             {
-                if (_captureTask is not null) await _captureTask;
+                if (_requestTask is not null) await _requestTask;
             }
             finally
             {
-                await _screenshotCapture!.CloseAsync();
+                if (_screenshotCapture is not null)
+                {
+                    await _screenshotCapture.CloseAsync();
+                }
             }
         }
         catch (Exception ex) when (CaptureFailures.IsExpected(ex))
@@ -474,8 +549,40 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool IsCurrentCapture(Guid requestId, long generation) =>
+    private bool IsCurrentRequest(Guid requestId, long generation) =>
         !_closed && generation == _renderGeneration && SnippetIo.TryRead(_requestPath!)?.RequestId == requestId;
+
+    private static async Task WaitForProbeReadyAsync(
+        FrameworkElement root, CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        var elapsed = Stopwatch.StartNew();
+        while (!root.IsLoaded || root.XamlRoot is null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                throw new TimeoutException(
+                    "The repro root did not become loaded with a XamlRoot within 10 seconds.");
+            }
+
+            await Task.Delay(30, cancellationToken);
+        }
+
+        root.UpdateLayout();
+    }
+
+    private RunnerResult FailExecution(
+        RunnerResult result, string failureKind, Exception exception)
+    {
+        string error = RenderEngine.DescribeException(exception);
+        result.ExecutionSucceeded = false;
+        result.FailureKind = failureKind;
+        result.ExecutionError = error;
+        CrashLog.Log($"{failureKind} failed: {exception}");
+        ShowError(failureKind.ToLowerInvariant(), error);
+        return result;
+    }
 
     private bool VerifyHeadlessMode()
     {
@@ -493,9 +600,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ApplyHostOptions(Snippet snippet)
+    private static void ApplyHostOptions(Snippet snippet, object? root)
     {
-        if (_stage.Content is not FrameworkElement fe)
+        if (root is not FrameworkElement fe)
         {
             return;
         }

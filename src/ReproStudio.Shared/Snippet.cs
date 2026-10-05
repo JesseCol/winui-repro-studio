@@ -50,6 +50,6 @@ public sealed class Snippet
     /// <summary>Live field: the XAML to render.</summary>
     public string Xaml { get; set; } = string.Empty;
 
-    /// <summary>Live field: optional C# with a static Setup(FrameworkElement root).</summary>
+    /// <summary>Live field: optional C# with Setup and ProbeAsync lifecycle methods.</summary>
     public string? CSharp { get; set; }
 }

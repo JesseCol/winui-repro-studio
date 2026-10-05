@@ -39,6 +39,9 @@ public sealed class CliOptions
     /// <summary>PNG output path, relative to the invoking working directory.</summary>
     public string? Screenshot { get; private set; }
 
+    /// <summary>Maximum seconds to wait for a Runner request to finish.</summary>
+    public int TimeoutSeconds { get; private set; } = 60;
+
     /// <summary>Prepare the runner but do not launch it, then exit.</summary>
     public bool ProvisionOnly { get; private set; }
 
@@ -92,7 +95,10 @@ public sealed class CliOptions
                               folder after each render; --screenshot overrides the path.
           --screenshot <png>  Save a PNG after each render, also in visible mode.
                               Uses Windows.Graphics.Capture, with a reported XAML fallback.
+          --timeout <seconds> Maximum time for rendering, ProbeAsync, and capture.
+                              Default: 60. The CLI stops an unresponsive Runner.
           --no-watch          Launch and exit, instead of watching the file for saves.
+                              ProbeAsync runs to completion, then the runner stops.
                               With --headless, wait for the screenshot and stop the runner.
                               With --screenshot alone, wait for the image and leave it open.
           --provision-only    Prepare the runner for the version asked for, then exit
@@ -199,6 +205,20 @@ public sealed class CliOptions
                     }
 
                     options.Screenshot = screenshot;
+                    break;
+                case "--timeout":
+                    if (!TryTakeValue(args, ref i, out string? timeout, out error))
+                    {
+                        return false;
+                    }
+
+                    if (!int.TryParse(timeout, out int seconds) || seconds is < 1 or > 3600)
+                    {
+                        error = "--timeout needs a whole number from 1 through 3600.";
+                        return false;
+                    }
+
+                    options.TimeoutSeconds = seconds;
                     break;
                 case "--provision-only":
                     options.ProvisionOnly = true;
