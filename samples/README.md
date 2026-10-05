@@ -26,7 +26,7 @@ the pinned teaching examples use WASDK 2.x.
 
 | File | What it shows |
 |---|---|
-| [hello.cs](hello.cs) | A feature quick tour, XAML, a button wired up in `Setup`, and a generated Win32 call for a dark title bar on Windows 11. |
+| [hello.cs](hello.cs) | A compact hello-world card showing XAML controls, `ReproContext`, named elements, events, awaited work, logging, and live UI updates. |
 | [counter.cs](counter.cs) | C# driving the XAML (a click counter), plus `theme: Dark`. |
 | [one-shot-probe.cs](one-shot-probe.cs) | An awaited `ProbeAsync` that runs after loading and layout, then lets the CLI stop the Runner. |
 | [fullscreen-startup.cs](fullscreen-startup.cs) | A new WinUI window with the AppWindow FullScreen presenter set before its first `Activate()`. Escape or the close button returns to the preview. |
