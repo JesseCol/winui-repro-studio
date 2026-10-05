@@ -45,7 +45,23 @@ First use downloads the selected runtime; later runs reuse the cache.
 Developer Mode is only needed for `--packaged`. To make a bundle from source,
 run `.\pack.ps1`.
 
-Both paths use the same host-and-Runner workflow:
+### Take a local WinUI build offline
+
+Pass the complete WinUI package. ReproStudio reads its declared dependencies,
+prepares matched managed APIs and native binaries, and includes the cache:
+
+```powershell
+.\pack.ps1 -LocalWinUi D:\x2\PackageStore\Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg
+```
+
+Copy the resulting folder or zip, then run `run-fixed.cmd`. No separate WASDK
+version or dependency overrides are needed.
+See [Local WinUI builds on RS5](docs/offline-local-winui.md) for the full recipe,
+package freshness checks, cache identity, and the verified top-border build.
+See [Faster, safer offline bundles](docs/offline-bundle-improvements.md) for
+next-run shortcuts and proposed automation.
+
+These paths use the same host-and-Runner workflow:
 
 [![The host watches a repro file while the WinUI Runner displays its UI and log.](docs/images/workflow-overview.png)](docs/guide.md#run-it-change-it-keep-the-pixels)
 

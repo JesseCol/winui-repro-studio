@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Runs the normal solution build, then copies its runnable output from
-    out\<configuration>\<platform>\ into out\ReproStudio-<platform>\:
+    out\<configuration>\<platform>\ into
+    out\packages\ReproStudio-<platform>\:
 
         ReproStudio-x64\
             ReproStudio.exe               <- run this
@@ -37,12 +38,19 @@
     Release (default) or Debug.
 
 .PARAMETER OutputRoot
-    Where to put the staged folder and zip. Defaults to out\ next to this script.
+    Parent directory for package folders. Defaults to out\packages next to this
+    script. Relative paths are resolved from the current working directory.
+
+.PARAMETER PackageName
+    Name of the directly copyable package folder and zip. Defaults to
+    ReproStudio-<platform>. An existing folder is replaced only when it contains
+    the ownership marker written by this script.
 
 .PARAMETER LocalWinUi
-    Path to a .nupkg from tools\pack-local-winui.ps1, wrapping a private WinUI build.
-    Stages it into local-winui\ and writes run-fixed.cmd / run-stock.cmd so the bundle
-    can be run either way. Implies -Preprovision.
+    Path to a built Microsoft.WindowsAppSDK.WinUI .nupkg with dependency and managed
+    API metadata. Stages it into local-winui\, preprovisions its declared dependencies,
+    and writes run-fixed.cmd. No Windows App SDK version is required.
+    Add -Preprovision only to select an explicit Windows App SDK baseline as well.
 
 .PARAMETER Preprovision
     Windows App SDK versions to bake into a cache\ folder inside the bundle, so the
@@ -58,9 +66,12 @@
     .\pack.ps1 -Platform ARM64
 
 .EXAMPLE
+    # Creates out\packages\issue-1234, ready to copy to another machine.
+    .\pack.ps1 -PackageName issue-1234 -NoZip
+
+.EXAMPLE
     # Offline bundle for testing a private WinUI build on a machine with no network.
-    $pkg = .\tools\pack-local-winui.ps1 -Source D:\winui\BuildOutput\bin\amd64chk\Product
-    .\pack.ps1 -LocalWinUi $pkg -Preprovision 2.3.1
+    .\pack.ps1 -PackageName issue-1234 -LocalWinUi D:\winui\PackageStore\Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg
 #>
 [CmdletBinding()]
 param(
@@ -71,6 +82,8 @@ param(
     [string] $Configuration = 'Release',
 
     [string] $OutputRoot,
+
+    [string] $PackageName,
 
     [string] $LocalWinUi,
 
@@ -83,19 +96,42 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repoRoot = $PSScriptRoot
-if (-not $OutputRoot) { $OutputRoot = Join-Path $repoRoot 'out' }
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    $OutputRoot = Join-Path $repoRoot 'out\packages'
+}
+$OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+
+if ([string]::IsNullOrWhiteSpace($PackageName)) {
+    $PackageName = 'ReproStudio-' + $Platform
+}
+if ([System.IO.Path]::IsPathRooted($PackageName) -or
+    $PackageName.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0 -or
+    $PackageName -in @('.', '..') -or
+    $PackageName.TrimEnd([char[]]@(' ', '.')) -ne $PackageName) {
+    throw '-PackageName must be a valid directory name, not a path.'
+}
 
 if ($LocalWinUi) {
     if (-not (Test-Path -LiteralPath $LocalWinUi -PathType Leaf)) {
-        throw "No such WinUI package: $LocalWinUi. Build one with tools\pack-local-winui.ps1."
+        throw "No such WinUI package: $LocalWinUi. Pass a complete .nupkg from the WinUI repo's PackageStore."
     }
     $LocalWinUi = (Resolve-Path -LiteralPath $LocalWinUi).Path
+}
 
-    # A local WinUI build is only worth shipping if it is ready to run. Provisioning it
-    # on the target machine would need the network the offline bundle exists to avoid.
-    if (-not $Preprovision) {
-        throw '-LocalWinUi needs -Preprovision <version>, naming the Windows App SDK version to overlay it onto.'
-    }
+$stage = Join-Path $OutputRoot $PackageName
+$packageMarkerName = '.reprostudio-package'
+$packageMarker = Join-Path $stage $packageMarkerName
+$replacingExistingPackage = Test-Path -LiteralPath $stage
+if ($replacingExistingPackage -and
+    -not (Test-Path -LiteralPath $packageMarker -PathType Leaf)) {
+    throw "Refusing to replace $stage because it was not created by pack.ps1. Choose another -PackageName or remove the directory yourself."
+}
+
+$zip = $stage + '.zip'
+if (-not $NoZip -and
+    (Test-Path -LiteralPath $zip) -and
+    -not $replacingExistingPackage) {
+    throw "Refusing to replace $zip without its pack.ps1-owned package folder. Choose another -PackageName or remove the file yourself."
 }
 
 $solution = Join-Path $repoRoot 'ReproStudio.slnx'
@@ -141,6 +177,7 @@ function Measure-Tree([string] $path) {
 
 function Write-CmdLauncher([string] $path, [string] $version, [string] $extra, [string] $what) {
     $name = Split-Path -Leaf $path
+    $wasdkArgument = if ($version) { " --wasdk $version" } else { '' }
 
     # %~dp0 keeps every path relative to the bundle, so it runs from any folder, and
     # REPROSTUDIO_CACHE points at the cache staged beside it - no download, no network.
@@ -150,7 +187,7 @@ rem Runs a repro against $what.
 rem   $name [file.cs] [options]
 setlocal
 set "REPROSTUDIO_CACHE=%~dp0cache"
-"%~dp0ReproStudio.exe" %* --wasdk $version$extra
+"%~dp0ReproStudio.exe" %* --sdk match$wasdkArgument$extra
 "@
     Set-Content -Path $path -Value $body -Encoding ascii
 }
@@ -189,7 +226,6 @@ if (Test-Path $strayPri) {
     throw "Stale $strayPri would break the runner at startup. Delete it and rebuild."
 }
 
-$stage = Join-Path $OutputRoot ('ReproStudio-' + $Platform)
 $sourceRoot = $cliOut.TrimEnd('\')
 $stageRoot = [System.IO.Path]::GetFullPath($stage).TrimEnd('\')
 if ($sourceRoot.Equals($stageRoot, [StringComparison]::OrdinalIgnoreCase) -or
@@ -203,6 +239,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 $contentFolders = @('samples', 'probes', 'investigations', 'docs')
 $excludeDirectories = @('payload') + $contentFolders | ForEach-Object { Join-Path $cliOut $_ }
 Copy-Tree $cliOut $stage -ExcludeDirectories $excludeDirectories
+Set-Content -LiteralPath $packageMarker -Value 'Created by pack.ps1. This directory may be replaced by a later pack.' -Encoding ascii
 
 # Build-output repros and docs can be stale. Ship current source files.
 foreach ($folder in $contentFolders) {
@@ -266,27 +303,31 @@ if ($LocalWinUi) {
     Write-Host "  local WinUI: $stagedWinUi" -ForegroundColor DarkGray
 }
 
-if ($Preprovision) {
+if ($Preprovision -or $LocalWinUi) {
     $cacheDir = Join-Path $stage 'cache'
     $stagedExe = Join-Path $stage 'ReproStudio.exe'
     # Any repro will do: provisioning only depends on the version, not the content.
     $seed = Join-Path $stage 'samples\hello.cs'
     if (-not (Test-Path $seed)) { throw "Cannot pre-provision: $seed is missing." }
 
-    foreach ($version in $Preprovision) {
-        # Both flavours, so the bundle can show the stock behaviour next to the local
-        # build's. A fix you cannot compare against the bug it fixes proves nothing.
+    $versions = if ($Preprovision) { $Preprovision } else { @('') }
+    foreach ($version in $versions) {
+        # An explicit WASDK baseline gets both stock and private variants. With only
+        # a local package, let its metadata choose the stack rather than guessing one.
         # Absolute path here: a relative --winui resolves against the repro file, not
         # the working directory, and the seed repro lives one folder down in samples\.
         $variants = New-Object System.Collections.ArrayList
-        $null = $variants.Add(@())
+        if ($version) { $null = $variants.Add(@()) }
         if ($stagedWinUiFull) { $null = $variants.Add(@('--winui', $stagedWinUiFull)) }
 
         foreach ($variant in $variants) {
-            $label = if ($variant.Count -gt 0) { "$version + local WinUI" } else { $version }
+            $label = if (-not $version) { 'local WinUI and its declared dependencies' }
+                elseif ($variant.Count -gt 0) { "$version + local WinUI" }
+                else { $version }
             Write-Host "  Pre-provisioning $label..." -ForegroundColor DarkGray
 
-            $runArgs = @($seed, '--wasdk', $version, '--sdk', 'match', '--provision-only') + $variant
+            $runArgs = @($seed, '--sdk', 'match', '--payload', 'none', '--provision-only') + $variant
+            if ($version) { $runArgs += @('--wasdk', $version) }
             # REPROSTUDIO_CACHE only for this child process, so packing never disturbs
             # the packer's own cache.
             $previous = $env:REPROSTUDIO_CACHE
@@ -311,29 +352,36 @@ if ($Preprovision) {
     # picked up by the stock launcher too, and the "stock" half of the comparison
     # would quietly be the private build. A stock reading that is not stock is worse
     # than no reading, because nothing about it looks wrong.
-    Write-CmdLauncher (Join-Path $stage 'run-stock.cmd') $Preprovision[0] `
-        ' --payload none' ('stock Windows App SDK ' + $Preprovision[0])
+    $launcherVersion = if ($Preprovision) { $Preprovision[0] } else { '' }
+    if ($Preprovision) {
+        Write-CmdLauncher (Join-Path $stage 'run-stock.cmd') $launcherVersion `
+            ' --payload none' ('stock Windows App SDK ' + $launcherVersion)
+    }
 
     if ($stagedWinUi) {
-        Write-CmdLauncher (Join-Path $stage 'run-fixed.cmd') $Preprovision[0] `
+        Write-CmdLauncher (Join-Path $stage 'run-fixed.cmd') $launcherVersion `
             " --winui `"%~dp0$stagedWinUi`" --payload none" 'the local WinUI build'
     }
 
     # Runs whatever is in payload\, on top of the same pinned version, so a dropped
     # DLL is directly comparable with run-stock.cmd.
-    Write-CmdLauncher (Join-Path $stage 'run-payload.cmd') $Preprovision[0] `
-        " --payload `"%~dp0payload`"" 'the files in payload\'
+    if ($Preprovision) {
+        Write-CmdLauncher (Join-Path $stage 'run-payload.cmd') $launcherVersion `
+            " --payload `"%~dp0payload`"" 'the files in payload\'
+    }
 }
 
 # The bundle root is ~200 loose DLLs. Leave a note so whoever unzips it on a test
 # machine isn't left guessing which file to run. An offline bundle is a different
 # thing to explain than a plain one, so the variable parts are built up first.
-if ($Preprovision) {
-    $runLines = @(
+if ($Preprovision -or $LocalWinUi) {
+    $runLines = if (-not $Preprovision) {
+        @('    run-fixed.cmd     <- local WinUI package and its declared dependencies')
+    } else { @(
         '    run-stock.cmd     <- stock Windows App SDK ' + $Preprovision[0]
         '    run-payload.cmd   <- the same, plus whatever is in payload\'
-    )
-    if ($stagedWinUi) {
+    ) }
+    if ($stagedWinUi -and $Preprovision) {
         $runLines = @(
             '    run-stock.cmd     <- stock Windows App SDK ' + $Preprovision[0]
             '    run-fixed.cmd     <- the same, with the local WinUI build'
@@ -348,14 +396,22 @@ Use those rather than ReproStudio.exe directly. They point the cache at the copy
 of it in this folder, which is what lets this run with no internet.
 "@
 
-    $needs = @"
+    $needs = if ($Preprovision) { @"
   - Nothing else. Windows App SDK $($Preprovision -join ', ') is already unpacked in
     cache\, so there is nothing to download.
 "@
+    } else { @'
+  - Nothing else. The local WinUI package, its managed APIs, and its runtime
+    dependencies are already prepared in cache\. There is nothing to download.
+  - For package-only runs, omit any "// wasdk:" header from your repro. That
+    header selects an additional SDK/runtime graph that is not cached here.
+'@
+    }
 
     $cacheNote = @'
 This bundle carries its own cache\ folder. The run-*.cmd files point at it, so
-nothing is downloaded and nothing is written outside this folder.
+the prepared runtime does not need package downloads. Requests and logs still
+use the target user's temporary directory.
 '@
 }
 else {
@@ -390,12 +446,13 @@ your working directory and stop the hidden Runner. The console names the capture
 backend and reports any lower-fidelity XAML fallback.
 See docs\guide.md for the full guide and capture limits.
 
-Testing a private build:
+Loose native payloads:
 
-    Copy the DLL into payload\ and run again. Anything in that folder is copied
-    over the Windows App SDK runtime, so it beats the stock file of the same
-    name. See payload\README.txt. Take a stock reading first, so you can tell
-    a real difference from a broken harness.
+    run-fixed.cmd (when present) pins the package and deliberately ignores payload\.
+    For loose-file experiments, use run-payload.cmd if present, or pass
+    --payload to ReproStudio.exe with an explicit runtime selection.
+    A changed payload needs a separately provisioned cache entry. Prepare it
+    while online before copying it to an offline machine. See payload\README.txt.
 
 If something doesn't work, start here:
 
@@ -411,7 +468,8 @@ Available Windows App SDK versions (requires access to your NuGet feeds):
     ReproStudio.exe --list
 
 Set the repro file's "// wasdk:" header to choose a version. A --wasdk argument
-overrides it; the offline run-*.cmd launchers use this to pin their SDK.
+overrides it. Offline launchers pin matched APIs; launchers built with an explicit
+-Preprovision baseline also pin that WASDK version.
 
 What you need on this machine:
 
@@ -431,7 +489,6 @@ Set-Content -Path (Join-Path $stage 'READ-ME-FIRST.txt') -Value $readme -Encodin
 Write-Host ("  " + (Measure-Tree $stage)) -ForegroundColor DarkGray
 
 if (-not $NoZip) {
-    $zip = $stage + '.zip'
     Write-Host "Zipping $zip..." -ForegroundColor Cyan
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -443,7 +500,9 @@ if (-not $NoZip) {
 Write-Host 'Done.' -ForegroundColor Green
 if ($stagedWinUi) {
     Write-Host '  Copy the folder to the target machine, then:' -ForegroundColor DarkGray
-    Write-Host '    run-stock.cmd   (stock)' -ForegroundColor DarkGray
+    if ($Preprovision) {
+        Write-Host '    run-stock.cmd   (stock)' -ForegroundColor DarkGray
+    }
     Write-Host '    run-fixed.cmd   (local WinUI build)' -ForegroundColor DarkGray
 }
 elseif ($Preprovision) {
@@ -452,4 +511,8 @@ elseif ($Preprovision) {
 else {
     Write-Host '  Unzip on the target machine, then: ReproStudio.exe' -ForegroundColor DarkGray
 }
-Write-Host '  To test a private build there, drop the DLL into payload\.' -ForegroundColor DarkGray
+if ($stagedWinUi) {
+    Write-Host '  run-fixed.cmd uses the bundled package and ignores loose payload files.' -ForegroundColor DarkGray
+} else {
+    Write-Host '  To test a private build there, drop the DLL into payload\.' -ForegroundColor DarkGray
+}

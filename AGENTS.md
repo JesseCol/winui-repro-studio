@@ -89,10 +89,12 @@ when the base itself is stale.
 ```
 
 Runs the normal Release build, copies the runnable output into
-`out\ReproStudio-x64\`, and zips it. Packing is only needed for distribution
-or offline bundles, not for the local build/run loop. It ships an empty payload
-folder even if the development output has private DLLs in its payload folder.
-Samples, probes, and investigations come from source, not editable build copies.
+`out\packages\ReproStudio-x64\`, and zips it. Use `-PackageName issue-1234`
+to create a directly copyable `out\packages\issue-1234\` folder. Packing is
+only needed for distribution or offline bundles, not for the local build/run
+loop. It ships an empty payload folder even if the development output has
+private DLLs in its payload folder. Samples, probes, and investigations come
+from source, not editable build copies.
 
 ## Testing a private WASDK build
 

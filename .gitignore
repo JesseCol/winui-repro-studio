@@ -27,6 +27,7 @@ bld/
 project.lock.json
 project.fragment.lock.json
 out/
+artifacts/
 ReproStudio.png
 
 # ASP.NET Scaffolding
