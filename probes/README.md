@@ -24,6 +24,8 @@ the documentation, and unlike a wiki page you can run it.
 
 | Probe | Question | Answer | Taken against |
 |---|---|---|---|
+| [`menu-flyout-system-tray.cs`](menu-flyout-system-tray.cs) | Can a `MenuFlyout` target a screen point over the system tray? | Yes. An out-of-bounds `FlyoutShowOptions.Position` produced a popup HWND that overlapped the notification area. | WASDK 2.3.1, Win11 |
+| [`menu-flyout-xaml-island-tray.cs`](menu-flyout-xaml-island-tray.cs) | Can a normal app copy the desktop menu's zero-sized XAML Island host without its private z-band? | Yes. A raw 0x0 `WS_POPUP` in the normal topmost z-order opened the flyout without a visible host. Disabling work-area constraints increased notification-area overlap from 18 to 48 physical pixels. | WASDK 2.3.1, Win11 |
 | [`skip-window-redirection-surface.cs`](skip-window-redirection-surface.cs) | Does XamlChangeId 63530879 clear `WS_EX_NOREDIRECTIONBITMAP`? | Stock does not recognise the change id, so no. Untested on a candidate build. | WASDK 2.4.0, Win11 |
 
 ## Running one
