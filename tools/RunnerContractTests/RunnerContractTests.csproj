@@ -13,5 +13,11 @@
     <Compile Include="..\..\src\ReproStudio.Runner\Services\CodeEditor.cs" Link="CodeEditor.cs" />
     <Compile Include="..\..\src\ReproStudio.Runner\Services\RunnerControlClient.cs" Link="RunnerControlClient.cs" />
     <Compile Include="..\..\src\ReproStudio.Runner\Services\CrashLog.cs" Link="CrashLog.cs" />
+    <Compile Include="..\..\src\ReproStudio.Runner\RuntimePickerState.cs" Link="RuntimePickerState.cs" />
+    <Compile Include="..\..\src\ReproStudio.Cli\CliOptions.cs" Link="CliOptions.cs" />
+    <Compile Include="..\..\src\ReproStudio.Cli\ReproSession.cs" Link="ReproSession.cs" />
+    <Compile Include="..\..\src\ReproStudio.Cli\ReproSession.Controls.cs" Link="ReproSession.Controls.cs" />
+    <Compile Include="..\..\src\ReproStudio.Cli\Log.cs" Link="Log.cs" />
+    <Compile Include="..\..\src\ReproStudio.Cli\WasdkVersionList.cs" Link="WasdkVersionList.cs" />
   </ItemGroup>
 </Project>

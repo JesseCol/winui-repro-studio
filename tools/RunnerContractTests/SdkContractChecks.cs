@@ -11,8 +11,9 @@ internal static class SdkContractChecks
 {
     public static async Task RunAsync(string folder, Action<bool, string> assert)
     {
-        assert(SdkSelection.Normalize(null) == "match" && SdkSelection.Normalize("MATCH") == "match", "null/default API matches native");
+        assert(SdkSelection.Normalize(null) == "latest" && SdkSelection.Normalize("MATCH") == "match", "default SDK is latest and explicit match follows native");
         assert(SdkSelection.Normalize("BASE") == "base", "explicit bundled API escape hatch");
+        assert(SdkSelection.Normalize("FROM-WINUI") == "from-winui", "WinUI-first SDK mode normalizes independently of runtime match");
         assert(SdkSelection.Normalize("2.4.1-experimental") == "2.4.1-experimental", "experimental SDK preserved");
         assert(SdkSelection.Normalize("2.4") == "2.4", "SDK accepts partial versions before feed resolution");
         bool rejected = false;
@@ -27,7 +28,7 @@ internal static class SdkContractChecks
             lookups++;
             return available.Task;
         }
-        foreach (string choice in new[] { "match", "base", "2.4.1-experimental" })
+        foreach (string choice in new[] { "match", "base", "from-winui", "2.4.1-experimental" })
             assert(await SdkSelection.ResolveAsync(choice, Lookup, CancellationToken.None) == choice,
                 choice + " resolves without a version feed");
         assert(lookups == 0, "exact and special SDK choices never start a lookup");
@@ -49,7 +50,7 @@ internal static class SdkContractChecks
         string text = "// wasdk: old\r\n// SDK: base\r\n// sdk: duplicate\r\n// winui: old\r\n" + body;
         string updated = RuntimeHeaderEdit.Rewrite(text, "wasdk", "2.2.0", "2.4.1-experimental");
         assert(updated == "// wasdk: 2.2.0\r\n// sdk: 2.4.1-experimental\r\n" + body, "SDK/native header update preserves all other characters");
-        assert(RuntimeHeaderEdit.Rewrite(updated, "wasdk", "2.2.0", "match") == "// wasdk: 2.2.0\r\n" + body, "match removes all SDK headers");
+        assert(RuntimeHeaderEdit.Rewrite(updated, "wasdk", "2.2.0", "match") == "// wasdk: 2.2.0\r\n// sdk: match\r\n" + body, "explicit legacy match remains durable instead of becoming latest");
         assert(RuntimeHeaderEdit.Rewrite(updated, "wasdk", "2.2.0", "base").Contains("// sdk: base\r\n"), "base selection serialized");
         var parsed = SnippetFileParser.Parse(updated);
         assert(parsed.Sdk == "2.4.1-experimental" && parsed.WasdkVersion == "2.2.0", "API/native parsed independently");

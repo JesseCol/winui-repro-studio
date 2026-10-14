@@ -4,11 +4,18 @@ using ReproStudio_Runner.Services;
 using ReproStudio.Tests;
 
 // No test framework or UI dependency. Run: dotnet run --project tools/RunnerContractTests
-string folder = Path.Combine(Path.GetTempPath(), "runner-contracts-" + Guid.NewGuid().ToString("N"));
+string folder = Path.Combine(Directory.GetCurrentDirectory(), "out", "runner-contracts-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(folder);
 int passed = 0;
 try
 {
+    LifecycleTemplateChecks.Run(Assert);
+    PayloadChecks.Run(folder, Assert);
+    await ProbeReportingChecks.RunAsync(folder, Assert);
+    await SdkRuntimeSelectionChecks.RunAsync(folder, Assert);
+    await SdkRuntimeGraphChecks.RunAsync(folder, Assert);
+    await SdkFirstChecks.RunAsync(folder, Assert);
+    RuntimePickerChecks.Run(Assert);
     const string remainder = "// repro: unchanged \u03bb\n// topmost: yes\n\nclass Repro {\n// wasdk: body comment\n}\n";
     string rewritten = RuntimeHeaderEdit.Rewrite("// WASDK: 1\n// winui: old\n// wasdk: 2\n" + remainder, "winui", "2.3.9");
     Assert(rewritten == "// winui: 2.3.9\n" + remainder, "all leading runtime headers removed, unrelated text unchanged");
@@ -63,30 +70,8 @@ try
     Throws<DecoderFallbackException>(() => RuntimeHeaderEdit.Read(source), "undecodable source rejected");
     Throws<FileNotFoundException>(() => RuntimeHeaderEdit.Read(source + ".missing"), "missing source rejected");
 
-    string prefsPath = RunnerPreferences.GetPath(folder);
-    Assert(!RunnerPreferences.Load(prefsPath).IsPinned, "missing preference defaults off");
-    new RunnerPreferences { IsPinned = true }.Save(prefsPath);
-    Assert(RunnerPreferences.Load(prefsPath).IsPinned, "pin survives a fresh read");
-    await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() =>
-        new RunnerPreferences { IsPinned = i % 2 == 0 }.Save(prefsPath))));
-    _ = RunnerPreferences.Load(prefsPath);
-    passed++;
-    File.WriteAllText(prefsPath, "not json");
-    Throws<System.Text.Json.JsonException>(() => RunnerPreferences.Load(prefsPath), "malformed preference visible");
-    new RunnerPreferences { IsPinned = false }.Save(prefsPath);
-    Assert(!RunnerPreferences.Load(prefsPath).IsPinned, "unpin persists");
-    File.SetAttributes(prefsPath, FileAttributes.ReadOnly);
-    Throws<UnauthorizedAccessException>(() => new RunnerPreferences { IsPinned = true }.Save(prefsPath),
-        "unwritable preference is not silently accepted");
-    File.SetAttributes(prefsPath, FileAttributes.Normal);
-    Assert(!RunnerPreferences.Load(prefsPath).IsPinned, "failed preference write preserves saved value");
-
+    await EditorPreferenceChecks.RunAsync(folder, Assert);
     string special = Path.Combine(folder, "space # % \u03bb & $(nope).cs");
-    var start = CodeEditor.CreateStartInfo(@"C:\Program Files\Microsoft VS Code\Code.exe", special);
-    Assert(!start.UseShellExecute && start.ArgumentList.SequenceEqual(new[] { "--reuse-window", "--", special }),
-        "Code receives original path as one literal argument, without a shell");
-    Throws<FileNotFoundException>(() => CodeEditor.Open(special), "missing Code source fails before launch");
-
     string package = Path.Combine(folder, "Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg");
     File.WriteAllText(package, "one");
     string firstKey = WinUiOverride.ForLocalPackage(package).CacheKey;

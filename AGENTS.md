@@ -109,8 +109,10 @@ beats the stock one. A `payload\` folder next to the exe is used automatically, 
 `--payload none` ignores it. Payload content participates in the SDK/runtime
 pair's cache key, so stock runs stay stock.
 
-`--winui <path.nupkg>` is the other route, for a full built package rather than
-loose files. Use `--payload` for a fast edit-build-test loop.
+`--payload` also accepts a single native DLL path, which copies only that file.
+
+`--winappsdk from-winui --winui-sdk <path.nupkg>` is the other route, for a full
+built package rather than loose files. Use `--payload` for a fast edit-build-test loop.
 
 ## Measuring, when that is the task
 
@@ -151,8 +153,8 @@ Traps that look like the tool is broken:
   called.
 - **`Path` is ambiguous.** The runner auto-imports `Microsoft.UI.Xaml.Shapes`.
   Write `System.IO.Path` in full; adding `using System.IO;` makes it worse.
-- **A missing `// wasdk:` header is silent** - the file runs against whatever the
-  default resolves to. Pin it in every file you intend to compare.
+- **A missing `// winappsdk:` header is silent** - the file runs against whatever the
+  default resolves to (`latest`). Pin it in every file you intend to compare.
 - **A compile error is not a crash.** Check the Runner's error panel and
   `%TEMP%\winui-repro-app\runner.log`. Headless one-shot runs also print the error
   and return a nonzero exit code, even when an error-panel PNG was saved.

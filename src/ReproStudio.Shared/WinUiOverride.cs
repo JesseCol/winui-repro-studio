@@ -24,7 +24,7 @@ public sealed class WinUiOverride
 
     public static WinUiOverride ForLocalPackage(string nupkgPath) => new()
     {
-        LocalNupkgPath = nupkgPath,
+        LocalNupkgPath = Path.GetFullPath(nupkgPath),
         CacheKey = "winui-local-" + HashFile(nupkgPath),
     };
 

@@ -14,6 +14,24 @@ internal static class WindowCaptureInterop
     private const int DwmCloakedApp = 1;
     private const int GwlExStyle = -20;
     private const int WsExNoActivate = 0x08000000;
+    private const int GwlpHwndParent = -8;
+
+    internal static void SetOwner(nint hwnd, nint ownerHwnd)
+    {
+        if (ownerHwnd == 0 || ownerHwnd == hwnd)
+            throw new ArgumentException(VersionStrings.GetString("VersionsOwnerRequired"), nameof(ownerHwnd));
+        Marshal.SetLastPInvokeError(0);
+        nint previous = Environment.Is64BitProcess
+            ? SetWindowLongPtrW(hwnd, GwlpHwndParent, ownerHwnd)
+            : SetWindowLongW(hwnd, GwlpHwndParent, (int)ownerHwnd);
+        if (previous == 0 && Marshal.GetLastPInvokeError() != 0)
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), VersionStrings.GetString("VersionsOwnerSetError"));
+        nint actual = Environment.Is64BitProcess
+            ? GetWindowLongPtrW(hwnd, GwlpHwndParent)
+            : GetWindowLongW(hwnd, GwlpHwndParent);
+        if (actual != ownerHwnd)
+            throw new InvalidOperationException(VersionStrings.GetString("VersionsOwnerNotApplied"));
+    }
 
     internal static void ApplyAppCloak(nint hwnd)
     {
@@ -41,6 +59,12 @@ internal static class WindowCaptureInterop
             throw new Win32Exception(Marshal.GetLastPInvokeError(), "Cannot prevent activation of the headless Runner.");
         }
 
+        nint actualStyle = Environment.Is64BitProcess
+            ? GetWindowLongPtrW(hwnd, GwlExStyle)
+            : GetWindowLongW(hwnd, GwlExStyle);
+        if ((actualStyle & WsExNoActivate) == 0)
+            throw new InvalidOperationException(VersionStrings.GetString("VersionsHeadlessStyleMissing"));
+
         CrashLog.Log($"Headless HWND 0x{hwnd:X}: DWMWA_CLOAK applied; DWM_CLOAKED_APP verified before Setup/show.");
     }
 
@@ -51,6 +75,12 @@ internal static class WindowCaptureInterop
         {
             throw new InvalidOperationException("The Runner HWND is not app-cloaked (DWM_CLOAKED_APP is missing).");
         }
+    }
+
+    internal static bool IsAppCloaked(nint hwnd)
+    {
+        Marshal.ThrowExceptionForHR(DwmGetWindowAttribute(hwnd, DwmwaCloaked, out int cloaked, sizeof(int)));
+        return (cloaked & DwmCloakedApp) != 0;
     }
 
     internal static void FlushDwm() => Marshal.ThrowExceptionForHR(DwmFlush());

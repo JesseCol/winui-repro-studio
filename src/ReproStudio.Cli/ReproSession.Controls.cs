@@ -27,13 +27,19 @@ internal sealed partial class ReproSession
                     if (command.Operation == "list")
                     {
                         // No gate during network lookup: ordinary editor saves remain live.
-                        IReadOnlyList<string> versions = command.Kind switch
+                        void ReportDateWarning(string warning)
                         {
-                            "wasdk" => await _provisioner.ListWasdkVersionsAsync(command.IncludePrerelease, operation.Token).ConfigureAwait(false),
-                            "winui" => await _provisioner.ListWinUiVersionsAsync(command.IncludePrerelease, operation.Token).ConfigureAwait(false),
-                            _ => throw new ArgumentException("Choose Windows App SDK or WinUI."),
+                            response.VersionMetadataWarning = warning;
+                            Log.Warn(warning);
+                        }
+                        IReadOnlyList<PackageVersionInfo> versions = command.Kind switch
+                        {
+                            "wasdk" => await _provisioner.ListWasdkVersionMetadataAsync(command.IncludePrerelease, operation.Token, ReportDateWarning).ConfigureAwait(false),
+                            "winui" => await _provisioner.ListWinUiVersionMetadataAsync(command.IncludePrerelease, operation.Token, ReportDateWarning).ConfigureAwait(false),
+                            _ => throw new ArgumentException("Choose WinAppSDK/WinAppRuntime or WinUI."),
                         };
-                        response.Versions = versions.ToArray();
+                        response.VersionMetadata = versions.ToArray();
+                        response.Versions = versions.Select(version => version.Version).ToArray();
                     }
                     else if (command.Operation == "apply")
                     {
@@ -51,7 +57,7 @@ internal sealed partial class ReproSession
                 }
                 catch (OperationCanceledException)
                 {
-                    response.Error = "Runtime operation cancelled or timed out. Reopen Runtime to retry.";
+                    response.Error = "Version operation cancelled or timed out. Reopen Versions to retry.";
                 }
 #pragma warning disable CA1031 // Report a control-boundary failure without killing the watch loop.
                 catch (Exception ex)
@@ -107,7 +113,7 @@ internal sealed partial class ReproSession
             || (command.PairKey is not null && command.PairKey != _runningPair?.Key)
             || RunnerControlIo.ReadRequest(_host.RequestPath)?.Id != command.Id)
         {
-            throw new InvalidOperationException("The preview or host session changed. Reopen Runtime and retry.");
+            throw new InvalidOperationException("The preview or host session changed. Reopen Versions and retry.");
         }
     }
 
@@ -115,49 +121,69 @@ internal sealed partial class ReproSession
         RunnerControlRequest command, RunnerControlResponse response, CancellationToken ct)
     {
         RequireCurrentControl(command);
-        string value = command.Value ?? string.Empty;
-        RuntimeHeaderEdit.ValidateChoice(command.Kind, value);
+        SdkRuntimeSelection selection;
+        if (command.Selection is { } requested) selection = requested;
+        else
+        {
+            string value = command.Value ?? string.Empty;
+            RuntimeHeaderEdit.ValidateChoice(command.Kind, value);
+            selection = new()
+            {
+                WinAppSdk = command.Sdk ?? "latest",
+                WinAppRuntime = command.Kind == "wasdk" ? value : null,
+                WinUiRuntime = command.Kind == "winui" ? value : null,
+            };
+        }
+        selection = selection.Normalize();
         RuntimeHeaderEdit edit;
         try { edit = RuntimeHeaderEdit.Read(_filePath, _requestSourceText); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new IOException("Cannot update runtime headers in " + _filePath
+            throw new IOException("Cannot update SDK and runtime headers in " + _filePath
                 + ". Check that the file exists, is writable and is not locked, then retry. " + ex.Message, ex);
         }
         ParsedSnippetFile parsed = SnippetFileParser.Parse(edit.Text);
-        WinUiOverride? winui = command.Kind != "winui" ? null
-            : value.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)
-                ? WinUiOverride.ForLocalPackage(value) : WinUiOverride.ForVersion(value);
+        WinUiOverride? winui = await ResolveWinUiTokenAsync(selection.WinUiRuntime, ct).ConfigureAwait(false);
+        WinUiOverride? sdkWinui = await ResolveWinUiTokenAsync(selection.WinUiSdk, ct).ConfigureAwait(false);
         RunnerPayload? payload = ResolvePayload(parsed.PayloadDir);
         var plan = new LaunchPlan(
-            command.Kind == "wasdk" ? value : null,
-            await ResolveSdkAsync(command.Sdk, ct).ConfigureAwait(false),
+            await ResolveVersionAsync(selection.WinAppRuntime, ct).ConfigureAwait(false),
+            await ResolveSdkAsync(selection.WinAppSdk, ct).ConfigureAwait(false),
+            selection.WinUiRuntime!,
             winui?.CacheKey ?? string.Empty,
+            sdkWinui?.CacheKey ?? string.Empty,
             payload?.Fingerprint ?? string.Empty,
             parsed.ProcessLaunchKey,
             _options.Packaged ?? parsed.Packaged ?? false,
             parsed.Dpi ?? 100);
 
-        Log.Event("preparing runtime selection: " + plan.Describe());
+        Log.Event("preparing SDK and runtime selection: " + plan.Describe());
         // Deliberately provision even for a reselection. Local packages retain the
         // existing content hash/cache behavior; filenames are not freshness evidence.
         string exe = await _provisioner.EnsureRunnerAsync(
             plan.Version, _layout.BaseRunnerDir, winui, payload,
-            new Progress<ProvisionProgress>(p => Log.Detail(p.Message)), ct, plan.Sdk).ConfigureAwait(false);
+            new Progress<ProvisionProgress>(p => Log.Detail(p.Message)), ct, plan.Sdk, sdkWinui,
+            selection: ResolvedSelection(plan, winui, sdkWinui), includePrerelease: _options.Prerelease).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         RequireCurrentControl(command);
-        string updated = edit.Commit(_filePath, command.Kind, value, plan.Sdk);
-        _pendingHeaderReloadText = updated != edit.Text ? updated : null;
-
-        // Only a committed UI choice retires all startup runtime/API overrides.
-        _useRuntimeHeaders = true;
+        string updated = CommitVersionSelection(edit, selection);
         ParsedSnippetFile committed = SnippetFileParser.Parse(updated);
-        Snippet snippet = BuildSnippet(committed, plan, winui);
-        Log.Detail("Runtime/API headers saved to " + _filePath + ". Startup --wasdk/--winui/--sdk overrides retired for this session.");
+        Snippet snippet = BuildSnippet(committed, plan, winui, sdkWinui, selection);
+        Log.Detail("SDK and runtime headers saved to " + _filePath
+            + ". Startup --winappsdk/--winui-sdk/--winapp-runtime/--winui-runtime overrides and their legacy aliases retired for this session.");
         // Success is acknowledged after launch. The old client normally exits first;
         // the new Runner gets the actual selection in its initial render request.
         response.IsRestarting = true;
         if (!await LaunchPreparedAsync(plan, exe, snippet, updated, firstRun: false).ConfigureAwait(false))
             throw new InvalidOperationException("Headers were saved, but the Runner could not start. See the host console; save the file to retry.");
+    }
+
+    private string CommitVersionSelection(RuntimeHeaderEdit edit, SdkRuntimeSelection selection)
+    {
+        string updated = edit.Commit(_filePath, selection);
+        _pendingHeaderReloadText = updated != edit.Text ? updated : null;
+        // Only a committed UI choice retires all startup runtime/API overrides.
+        _useRuntimeHeaders = true;
+        return updated;
     }
 }

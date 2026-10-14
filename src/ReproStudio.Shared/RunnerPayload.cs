@@ -4,20 +4,20 @@ using System.Text;
 namespace ReproStudio.Shared;
 
 /// <summary>
-/// A folder of loose files to copy over a provisioned runner, on top of whatever
+/// A native DLL or folder of loose files to copy over a provisioned runner, on top of whatever
 /// Windows App SDK version was resolved.
 /// <para>
 /// This is the "drop a DLL in and run it" path. Provisioning a runner is really just
 /// "copy the base runner, then copy a version's native files over it", so testing a
 /// private build needs nothing more than one more copy on the end. Drop
-/// <c>Microsoft.ui.xaml.dll</c> (or any other runtime binary) into the folder and it
-/// wins over the stock file of the same name.
+/// <c>Microsoft.ui.xaml.dll</c> (or any other runtime binary) into the folder, or select
+/// that DLL directly, and it wins over the stock file of the same name.
 /// </para>
 /// <para>
 /// Files keep their relative paths, so a subfolder such as <c>Microsoft.UI.Xaml\</c>
-/// (the themes directory) works the same way as a loose DLL. Nothing is renamed and
-/// nothing is validated - if you drop in a binary that does not load, the runner will
-/// fail to start and say so.
+/// (the themes directory) works the same way as a loose DLL. A directly selected DLL
+/// goes into the runner's root folder without its siblings. Native compatibility is
+/// not validated - if a binary does not load, the runner will fail to start and say so.
 /// </para>
 /// <para>
 /// <c>.txt</c> and <c>.md</c> files are ignored so the folder can carry a README
@@ -78,13 +78,33 @@ public sealed class RunnerPayload
         // Sorted so the fingerprint does not depend on enumeration order.
         relative.Sort(StringComparer.OrdinalIgnoreCase);
 
-        return new RunnerPayload
-        {
-            Directory = root,
-            RelativePaths = relative,
-            Fingerprint = ComputeFingerprint(root, relative),
-        };
+        return Create(root, relative);
     }
+
+    /// <summary>Selects one DLL without including other files from its source folder.</summary>
+    public static RunnerPayload FromFile(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        string fullPath = Path.GetFullPath(filePath);
+        if (!Path.GetExtension(fullPath).Equals(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("A single-file payload must be a native .dll: " + fullPath, nameof(filePath));
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException("Payload DLL not found: " + fullPath, fullPath);
+        }
+
+        return Create(Path.GetDirectoryName(fullPath)!, [Path.GetFileName(fullPath)]);
+    }
+
+    private static RunnerPayload Create(string directory, IReadOnlyList<string> relativePaths) => new()
+    {
+        Directory = directory,
+        RelativePaths = relativePaths,
+        Fingerprint = ComputeFingerprint(directory, relativePaths),
+    };
 
     /// <summary>
     /// Copies the payload over an already-prepared runner folder and records what was

@@ -19,12 +19,23 @@ public sealed class Snippet
     /// <summary>Host-resolved, version-independent writable preference file.</summary>
     public string? PreferencesPath { get; set; }
 
+    /// <summary>Optional host-created JSONL journal for request-scoped probe results.</summary>
+    public string? ResultsPath { get; set; }
+
     public RunnerControlHost? ControlHost { get; set; }
+
+    /// <summary>Requested SDK/native choices, before resolving latest, match or package identities.</summary>
+    public SdkRuntimeSelection? VersionSelection { get; set; }
+
+    /// <summary>Host resolution policy, independent of the picker's prerelease suggestions.</summary>
+    public bool IncludePrerelease { get; set; }
 
     /// <summary>Effective launch selection, including a possible advanced CLI dual override.</summary>
     public string? WinUiToken { get; set; }
 
     public string? Sdk { get; set; }
+
+    public string? SdkWinUiToken { get; set; }
 
     public RunnerPairInfo? Pair { get; set; }
 

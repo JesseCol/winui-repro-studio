@@ -1,4 +1,5 @@
 using System;
+using ReproStudio.Shared;
 using ReproStudio_Runner.Services;
 
 namespace ReproStudio_Runner;
@@ -12,7 +13,11 @@ public static class ReproApi
 {
     public static Action<string>? LogSink { get; set; }
 
-    public static void Log(string message) => LogSink?.Invoke(message ?? string.Empty);
+    public static void Log(string message)
+    {
+        ProbeReportSession.RecordMessage(message ?? string.Empty);
+        LogSink?.Invoke(message ?? string.Empty);
+    }
 
     /// <summary>
     /// Enables a numeric XAML optional change before XAML initialization. Call this

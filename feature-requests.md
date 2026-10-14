@@ -1,11 +1,31 @@
 # Feature requests
 
+## Independent SDK and runtime versions
+
+**Status: implemented.**
+
+Choose **WinAppSDK** and **WinUI SDK** for managed APIs separately from
+**WinAppRuntime** and **WinUI Runtime** for native implementation. Both WinUI
+choices accept published versions or local packages. The modeless **Versions** window
+saves all four choices and prepares a coherent Runner before restarting.
+**Build with** picks a WinAppSDK release, or a WinUI version or package that
+follows its own dependencies (`--winappsdk from-winui --winui-sdk <version-or-package>`).
+By default the runtimes match the build. **Use a different runtime** reveals
+**Run with**, which picks WinAppRuntime or WinUI Runtime independently.
+**Save and restart** applies the choices. Typed versions work without feed
+suggestions, and all four choices can be copied as PowerShell arguments.
+Bundled APIs (`--winappsdk base`) and runtime-first selection (`--winappsdk match`)
+remain advanced choices.
+Existing `--sdk`, `--wasdk`, and `--winui` options remain aliases for
+`--winappsdk`, `--winapp-runtime`, and `--winui-runtime`. Package dependency
+bounds and the base Runner's API requirements still apply.
+
 ## Awaitable one-shot probes
 
 **Status: implemented.**
 
 Repros can define the exact
-`static Task ProbeAsync(ReproContext, CancellationToken)` signature. The Runner
+`static Task ProbeAsync(FrameworkElement, Window, CancellationToken)` signature. The Runner
 invokes it after root attachment and initial layout. `--no-watch` waits for its
 terminal result and stops the Runner; watch mode reruns it after saves.
 `--timeout <seconds>` supplies the hard host deadline, and screenshots occur
@@ -48,6 +68,15 @@ the window, and checks its geometry. The CLI stays attached throughout and retur
 probe's outcome without a separate script polling a PID or completion file.
 
 ## Structured probe results
+
+**Status: implemented.**
+
+`Log("@result {JSON}")` records named checks and observations without changing
+`ProbeAsync`. Failed checks collect and make a completed one-shot run fail.
+`--results <new-file.jsonl>` adds an incremental journal with request correlation,
+selected and loaded runtime metadata, and completion/count summaries. Earlier
+records survive probe failures, crashes, and timeouts. See
+[reporting contract](docs/guide.md#report-checks-and-observations).
 
 Let probes report named observations and pass/fail results through a small API, with an
 option to write machine-readable output such as JSON or JSONL.

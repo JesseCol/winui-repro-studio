@@ -1,6 +1,8 @@
 // repro:      Launch and display options
-// wasdk:      2.2
-// winui:      default
+// winappsdk:       2.2
+// winui-sdk:       default
+// winapp-runtime:  match
+// winui-runtime:   match
 // payload:    none
 // packaged:   no
 // theme:      Dark
@@ -13,16 +15,23 @@
 // optional, and order doesn't matter. For the win32 header, see cswin32.cs.
 //
 //   repro       Friendly name. Shows up in the runner's title bar.
-//   wasdk       WASDK version. Partial is fine: "2.2" picks the newest 2.2.x.
+//   winappsdk   APIs to compile against: a package version or latest (default).
+//               from-winui uses the selected winui-sdk package's dependencies.
+//               Advanced: match follows the runtime; base keeps bundled APIs.
+//   winui-sdk   WinUI managed APIs: a version, a full .nupkg, or default.
+//               default follows WinAppSDK. An override cannot use base APIs.
+//   winapp-runtime  Native version: match (default), latest, or a package version.
+//               match follows WinAppSDK. Partial "2.2" picks newest 2.2.x.
 //               Press V in the console, or use ReproStudio --list, to see versions.
 //               Write an exact version (for example 2.2.0) to pin it and skip
 //               the version-list lookup.
-//   winui       Override just the WinUI component. A version, a path to a local
-//               .nupkg (relative paths resolve next to this file), or "default".
-//   payload     Folder of loose files to copy over the runner, after the WASDK
-//               version is laid down. Drop a private Microsoft.ui.xaml.dll in
-//               and it wins over the stock one. Relative paths resolve next to
-//               this file. "none" ignores the default payload\ folder.
+//   winui-runtime  match (default) follows WinUI SDK; runtime follows WinAppRuntime.
+//               Or choose a version or local .nupkg (relative to this file).
+//   payload     Native .dll path or folder of files to copy over the runner.
+//               A DLL path copies only that file, not its siblings. Relative
+//               paths resolve next to this file. "none" ignores the default
+//               payload\ folder. Payload sources are not watched; save this
+//               file or relaunch after rebuilding to pick up the change.
 //   packaged    yes/no. Registers the runner as a loose-layout package so it
 //               runs with real package identity. Needs Developer Mode.
 //   theme       Default | Light | Dark
@@ -31,8 +40,9 @@
 //   background  Stage colour behind your XAML. Any XAML colour string.
 //
 // Pin is a Runner preference, not a header. The toolbar remembers it across runs.
-// theme, flow and background apply live on save. wasdk, winui, payload,
+// Legacy sdk/wasdk/winui headers still work. SDK/runtime choices, payload,
 // packaged and dpi relaunch the runner, so they take a couple of seconds.
+// theme, flow and background apply live on save.
 
 class Repro
 {

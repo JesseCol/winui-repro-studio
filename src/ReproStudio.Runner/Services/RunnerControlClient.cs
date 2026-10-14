@@ -6,9 +6,27 @@ internal sealed class RunnerControlClient(string requestPath)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    public async Task<PackageVersionInfo[]> ListVersionMetadataAsync(
+        Snippet snippet, string kind, bool includePrerelease, CancellationToken ct)
+    {
+        return (await ListVersionDetailsAsync(snippet, kind, includePrerelease, ct).ConfigureAwait(false)).Versions;
+    }
+
+    public async Task<(PackageVersionInfo[] Versions, string? Warning)> ListVersionDetailsAsync(
+        Snippet snippet, string kind, bool includePrerelease, CancellationToken ct)
+    {
+        RunnerControlResponse response = await SendAsync(
+            snippet, "list", kind, includePrerelease, null, ct).ConfigureAwait(false);
+        return (GetVersionMetadata(response), response.VersionMetadataWarning);
+    }
+
+    internal static PackageVersionInfo[] GetVersionMetadata(RunnerControlResponse response) =>
+        response.VersionMetadata.Length > 0 ? response.VersionMetadata
+            : response.Versions.Select(version => new PackageVersionInfo(version, null)).ToArray();
+
     public async Task<RunnerControlResponse> SendAsync(
         Snippet snippet, string operation, string kind, bool includePrerelease,
-        string? value, CancellationToken ct, string? sdk = null)
+        string? value, CancellationToken ct, string? sdk = null, SdkRuntimeSelection? selection = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -17,9 +35,9 @@ internal sealed class RunnerControlClient(string requestPath)
             return await Task.Run(async () =>
             {
                 RunnerControlHost host = snippet.ControlHost
-                    ?? throw new InvalidOperationException("Runtime changes require a watching host. Run the repro again without --no-watch.");
+                    ?? throw new InvalidOperationException("SDK and runtime changes require a watching host. Run the repro again without --no-watch.");
                 if (!host.IsAlive())
-                    throw new InvalidOperationException("The host has exited. Run the repro again to change its runtime.");
+                    throw new InvalidOperationException("The host has exited. Run the repro again to change SDK and runtime versions.");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 TimeSpan duration = operation == "apply" ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(45);
                 timeout.CancelAfter(duration);
@@ -34,6 +52,7 @@ internal sealed class RunnerControlClient(string requestPath)
                     IncludePrerelease = includePrerelease,
                     Value = value,
                     Sdk = sdk,
+                    Selection = selection,
                     PairKey = snippet.Pair?.Key,
                 };
                 try
@@ -43,7 +62,7 @@ internal sealed class RunnerControlClient(string requestPath)
                     {
                         timeout.Token.ThrowIfCancellationRequested();
                         if (!host.IsAlive())
-                            throw new InvalidOperationException("The host exited during the runtime operation. Run the repro again.");
+                            throw new InvalidOperationException("The host exited during the version operation. Run the repro again.");
                         RunnerControlResponse? response = RunnerControlIo.ReadResponse(requestPath);
                         if (response?.Id == command.Id && response.SessionId == host.SessionId)
                         {
@@ -55,7 +74,7 @@ internal sealed class RunnerControlClient(string requestPath)
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    throw new TimeoutException("The host did not finish the runtime operation in time. No further change is requested; reopen Runtime to retry.");
+                    throw new TimeoutException("The host did not finish the version operation in time. No further change is requested; reopen Versions to retry.");
                 }
                 finally
                 {

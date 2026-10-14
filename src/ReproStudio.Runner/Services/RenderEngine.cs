@@ -25,16 +25,16 @@ public sealed class RenderResult
 
     public bool IsProbe { get; init; }
 
-    public ReproContext? Context { get; init; }
+    internal Window? ProbeWindow { get; init; }
 
     internal MethodInfo? ProbeMethod { get; init; }
 
-    public static RenderResult Ok(object root, ReproContext? context, MethodInfo? probeMethod) =>
+    public static RenderResult Ok(object root, Window? probeWindow, MethodInfo? probeMethod) =>
         new()
         {
             Success = true,
             Root = root,
-            Context = context,
+            ProbeWindow = probeWindow,
             ProbeMethod = probeMethod,
             IsProbe = probeMethod is not null,
         };
@@ -91,22 +91,16 @@ public sealed class RenderEngine
         try
         {
             LifecycleMethods lifecycle = ResolveLifecycle(compiled.Assembly!);
-            ReproContext? context = null;
-            if (lifecycle.UsesContext)
+            if (lifecycle.Probe is not null && root is not FrameworkElement)
             {
-                if (root is not FrameworkElement element)
-                {
-                    return RenderResult.Fail(
-                        "contract",
-                        "Setup(ReproContext) and ProbeAsync require the XAML root to be a FrameworkElement.",
-                        isProbe: lifecycle.Probe is not null);
-                }
-
-                context = new ReproContext(element, window, snippet.RequestId);
+                return RenderResult.Fail(
+                    "contract",
+                    "ProbeAsync requires the XAML root to be a FrameworkElement.",
+                    isProbe: true);
             }
 
-            InvokeSetup(lifecycle.Setup, root, window, context);
-            return RenderResult.Ok(root, context, lifecycle.Probe);
+            InvokeSetup(lifecycle.Setup, root, window, lifecycle.Probe is not null);
+            return RenderResult.Ok(root, window, lifecycle.Probe);
         }
 #pragma warning disable CA1031 // Arbitrary user code: surface runtime failures as an error.
         catch (Exception ex)
@@ -127,12 +121,14 @@ public sealed class RenderEngine
         ArgumentNullException.ThrowIfNull(render);
         MethodInfo probe = render.ProbeMethod
             ?? throw new InvalidOperationException("The render has no ProbeAsync method.");
-        ReproContext context = render.Context
-            ?? throw new InvalidOperationException("The probe has no ReproContext.");
+        FrameworkElement root = render.Root as FrameworkElement
+            ?? throw new InvalidOperationException("The probe has no FrameworkElement root.");
+        Window window = render.ProbeWindow
+            ?? throw new InvalidOperationException("The probe has no Window.");
 
         try
         {
-            object? value = probe.Invoke(null, new object?[] { context, cancellationToken });
+            object? value = probe.Invoke(null, new object?[] { root, window, cancellationToken });
             if (value is not Task task)
             {
                 throw new InvalidOperationException("ProbeAsync returned null instead of a Task.");
@@ -164,7 +160,7 @@ public sealed class RenderEngine
             {
                 throw new ReproContractException(
                     "ProbeAsync must be exactly one non-generic static Task "
-                    + "ProbeAsync(ReproContext, CancellationToken) method.",
+                    + "ProbeAsync(FrameworkElement, Window, CancellationToken) method.",
                     isProbeContract: true);
             }
 
@@ -182,17 +178,14 @@ public sealed class RenderEngine
         }
 
         MethodInfo? setup = setups.SingleOrDefault();
-        if (setup is not null && setup.ReturnType != typeof(void))
+        if (setup is not null && (setup.IsGenericMethodDefinition || setup.ReturnType != typeof(void)))
         {
             throw new ReproContractException(
-                "Setup must return void.",
+                "Setup must be a non-generic static void method.",
                 isProbeContract: probe is not null);
         }
 
-        bool setupUsesContext = setup is not null
-            && setup.GetParameters() is [ParameterInfo parameter]
-            && parameter.ParameterType == typeof(ReproContext);
-        return new LifecycleMethods(setup, probe, setupUsesContext || probe is not null);
+        return new LifecycleMethods(setup, probe);
     }
 
     private static bool IsProbeMethod(MethodInfo method)
@@ -201,13 +194,14 @@ public sealed class RenderEngine
         return method.IsStatic
             && !method.IsGenericMethodDefinition
             && method.ReturnType == typeof(Task)
-            && parameters.Length == 2
-            && parameters[0].ParameterType == typeof(ReproContext)
-            && parameters[1].ParameterType == typeof(CancellationToken);
+            && parameters.Length == 3
+            && parameters[0].ParameterType == typeof(FrameworkElement)
+            && parameters[1].ParameterType == typeof(Window)
+            && parameters[2].ParameterType == typeof(CancellationToken);
     }
 
     private static void InvokeSetup(
-        MethodInfo? setup, object root, Window window, ReproContext? context)
+        MethodInfo? setup, object root, Window window, bool isProbe)
     {
         if (setup is null)
         {
@@ -215,21 +209,24 @@ public sealed class RenderEngine
         }
 
         ParameterInfo[] parameters = setup.GetParameters();
-        object?[] args;
-        if (parameters is [ParameterInfo parameter]
-            && parameter.ParameterType == typeof(ReproContext))
+        var args = new object?[parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
         {
-            args = new object?[] { context };
-        }
-        else
-        {
-            args = new object?[parameters.Length];
-            for (int i = 0; i < parameters.Length; i++)
+            Type parameterType = parameters[i].ParameterType;
+            if (parameterType.IsInstanceOfType(window))
             {
-                Type parameterType = parameters[i].ParameterType;
-                args[i] = parameterType.IsInstanceOfType(window) ? window
-                    : parameterType.IsInstanceOfType(root) ? root
-                    : null;
+                args[i] = window;
+            }
+            else if (parameterType.IsInstanceOfType(root))
+            {
+                args[i] = root;
+            }
+            else
+            {
+                throw new ReproContractException(
+                    $"Setup parameter '{parameters[i].Name}' ({parameterType.Name}) "
+                    + "must accept the parsed XAML root or the Runner Window.",
+                    isProbeContract: isProbe);
             }
         }
 
@@ -250,8 +247,7 @@ public sealed class RenderEngine
 
     private sealed record LifecycleMethods(
         MethodInfo? Setup,
-        MethodInfo? Probe,
-        bool UsesContext);
+        MethodInfo? Probe);
 
     private sealed class ReproContractException : Exception
     {

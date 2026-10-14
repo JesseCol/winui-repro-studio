@@ -6,7 +6,7 @@ namespace ReproStudio.Shared;
 
 public sealed class RunnerPairManifest
 {
-    public const int CurrentSchema = 2;
+    public const int CurrentSchema = 4;
     public const string FileName = "runner-pair.json";
     private static readonly HashSet<string> RegistrationFiles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -47,6 +47,30 @@ public sealed class RunnerPairManifest
     public static string ContentIdentity(IReadOnlyDictionary<string, string> files) =>
         HashText(string.Join("\n", files.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase)
             .Select(f => f.Key.ToLowerInvariant() + "=" + f.Value)));
+
+    internal static string SelectionIdentity(
+        string? runtime, WinUiOverride? runtimeWinUi, string sdk, WinUiOverride? sdkWinUi,
+        string baseIdentity, string payloadIdentity, RunnerAssetTarget target, string? runtimeWinUiMode = null) =>
+        HashText(string.Join("\n",
+            "pair:" + CurrentSchema,
+            runtime ?? "",
+            runtimeWinUiMode is "match" or "runtime" ? runtimeWinUiMode
+                : runtimeWinUiMode is null ? "" : "override",
+            runtimeWinUi?.NuGetVersion ?? "",
+            runtimeWinUi?.LocalNupkgPath is { } runtimeLocal ? HashFile(runtimeLocal) : "",
+            sdk,
+            sdkWinUi?.NuGetVersion ?? "",
+            sdkWinUi?.LocalNupkgPath is { } sdkLocal ? HashFile(sdkLocal) : "",
+            baseIdentity, payloadIdentity, target.Framework, target.Rid));
+
+    internal static string EffectiveAssetIdentity(IEnumerable<SdkAsset> nativeAssets, IEnumerable<SdkAsset> sdkAssets) =>
+        HashText(string.Join("\n", nativeAssets.Select(a => AssetIdentity("native", a))
+            .Concat(sdkAssets.Select(a => AssetIdentity("sdk", a)))
+            .OrderBy(a => a, StringComparer.Ordinal)));
+
+    private static string AssetIdentity(string graph, SdkAsset asset) =>
+        $"{graph}:{asset.Package.Key}:{asset.Path.Replace('\\', '/')}:{asset.Destination.Replace('\\', '/')}="
+        + HashFile(Path.Combine(asset.Package.Directory, asset.Path));
 
     public static RunnerPairManifest? Read(string directory) =>
         SnippetIo.TryReadCore<RunnerPairManifest>(Path.Combine(directory, FileName));

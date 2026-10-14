@@ -36,6 +36,7 @@ public sealed class RunnerControlRequest
     public bool IncludePrerelease { get; set; }
     public string? Value { get; set; }
     public string? Sdk { get; set; }
+    public SdkRuntimeSelection? Selection { get; set; }
     public string? PairKey { get; set; }
 }
 
@@ -45,6 +46,8 @@ public sealed class RunnerControlResponse
     public Guid SessionId { get; set; }
     public string? Error { get; set; }
     public string[] Versions { get; set; } = [];
+    public PackageVersionInfo[] VersionMetadata { get; set; } = [];
+    public string? VersionMetadataWarning { get; set; }
     public bool IsRestarting { get; set; }
 }
 

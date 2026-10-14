@@ -42,10 +42,30 @@ internal static class SdkPayload
 
     public static string BundledLabel(string baseDirectory)
     {
-        var deps = JsonNode.Parse(File.ReadAllText(Path.Combine(baseDirectory, "ReproStudio.Runner.deps.json")))!;
-        string? package = deps["libraries"]!.AsObject().Select(p => p.Key)
-            .FirstOrDefault(k => k.StartsWith("Microsoft.WindowsAppSDK/", StringComparison.OrdinalIgnoreCase));
-        return "Bundled API (base" + (package is null ? "" : "; WASDK " + package.Split('/')[1]) + ")";
+        string? sdk = BundledPackageVersion(baseDirectory, "Microsoft.WindowsAppSDK");
+        string? winui = BundledPackageVersion(baseDirectory, "Microsoft.WindowsAppSDK.WinUI");
+        return "WinAppSDK base (bundled" + (sdk is null ? "" : " " + sdk)
+            + "); WinUI SDK " + (winui is null ? "bundled" : winui);
+    }
+
+    internal static string? BundledPackageVersion(string baseDirectory, string id)
+    {
+        var deps = JsonNode.Parse(File.ReadAllText(Path.Combine(baseDirectory, "ReproStudio.Runner.deps.json")));
+        if (deps?["libraries"] is not JsonObject libraries)
+            throw new InvalidOperationException("Bundled SDK metadata has no package library identities.");
+        string[] versions = libraries.Select(p => p.Key)
+            .Where(k => k.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)).Select(k => k.Split('/')[1]).ToArray();
+        if (versions.Length > 1 || versions.Any(v => !NuGet.Versioning.NuGetVersion.TryParse(v, out _)))
+            throw new InvalidOperationException("Bundled SDK metadata has an invalid or ambiguous " + id + " identity.");
+        if (versions.Length == 0 && id.Equals("Microsoft.WindowsAppSDK.WinUI", StringComparison.OrdinalIgnoreCase)
+            && libraries.Any(p => p.Key.StartsWith("Microsoft.WindowsAppSDK.", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Bundled split SDK metadata has no WinUI component identity.");
+        if (versions.Length == 0 && deps["targets"] is JsonObject targets
+            && targets.SelectMany(t => t.Value?.AsObject() ?? [])
+                .Any(p => p.Key.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)
+                    || (p.Value?["dependencies"] is JsonObject dependencies && dependencies.ContainsKey(id))))
+            throw new InvalidOperationException("Bundled SDK metadata references " + id + " but has no package identity for it.");
+        return versions.SingleOrDefault();
     }
 
     public static IReadOnlyList<string> ApplyManaged(

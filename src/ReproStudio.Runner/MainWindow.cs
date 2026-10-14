@@ -153,16 +153,17 @@ public sealed partial class MainWindow : Window
 
         var versionText = new TextBlock
         {
-            Text = "Native loaded: " + GetLoadedWinUiVersion(),
+            Text = "WinUI Runtime loaded: " + GetLoadedWinUiVersion(),
             Margin = new Thickness(8, 2, 8, 4),
             IsTextSelectionEnabled = true,
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         TrySetStyle(versionText, "CaptionTextBlockStyle");
-        AutomationProperties.SetName(versionText, "Loaded WinUI version");
+        AutomationProperties.SetName(versionText, "Loaded native WinUI Runtime file version");
         AutomationProperties.SetAutomationId(versionText, "RunnerNativeVersion");
         AutomationProperties.SetAutomationId(_apiText, "RunnerApiVersion");
+        AutomationProperties.SetName(_apiText, "Effective build SDK and native runtime graphs");
         TrySetStyle(_apiText, "CaptionTextBlockStyle");
         _apiText.Margin = new Thickness(8, 4, 8, 0);
         var versions = new StackPanel();
@@ -324,7 +325,7 @@ public sealed partial class MainWindow : Window
         {
             ClearLog();
             if (!LoadedSdk.Matches(snippet))
-                throw new InvalidOperationException("The running managed projection does not match the provisioned SDK/API pair. Restart using the host; refusing to compile against a different SDK.");
+                throw new InvalidOperationException("The loaded managed projection does not match the prepared build SDK graph. Restart using the host; refusing to compile against a different SDK.");
             ApplyWindowOptions(snippet);
             RenderResult result = _engine.Render(snippet, this);
             response.ExecutionKind = result.IsProbe ? "Probe" : "Interactive";
@@ -339,7 +340,7 @@ public sealed partial class MainWindow : Window
                     try
                     {
                         await WaitForProbeReadyAsync(
-                            result.Context!.Root, cancellationToken);
+                            (FrameworkElement)result.Root!, cancellationToken);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -400,7 +401,7 @@ public sealed partial class MainWindow : Window
         {
             CrashLog.Log("LoadAndRender failed: " + ex);
             if (_screenshotPath is not null) _stage.Content = null;
-            ShowError("runtime", ex.Message);
+            ShowError("runtime", ex.Message + "\n" + LoadedSdk.Context(snippet));
             response.RenderError = "runtime: " + ex.Message + "\n" + LoadedSdk.Context(snippet);
             response.FailureKind = "Runtime";
             response.ExecutionError = response.RenderError;
@@ -414,6 +415,8 @@ public sealed partial class MainWindow : Window
     {
         Guid requestId = snippet.RequestId;
         string? temporaryPath = null;
+        RunnerResult? result = null;
+        bool isPublishingResult = false;
         try
         {
             // Never let two generated assemblies mutate the same Window concurrently.
@@ -429,7 +432,33 @@ public sealed partial class MainWindow : Window
 
             if (!IsCurrentRequest(requestId, generation)) return;
             if (_isHeadless && !VerifyHeadlessMode()) return;
-            RunnerResult result = await RenderSnippetAsync(snippet, cancellation.Token);
+            using (var reportSession = new ProbeReportSession(snippet, cancellation.Token))
+            {
+                string? runtimeReportingError = null;
+                try
+                {
+                    // XAML is initialized and this serialized request now owns the
+                    // render context. Metadata must precede any Setup/Probe records.
+                    ProbeRuntimeMetadata.Record(snippet);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or ArgumentException or NotSupportedException
+                    or System.ComponentModel.Win32Exception)
+                {
+                    runtimeReportingError = "Runtime reporting failed: " + RenderEngine.DescribeException(ex);
+                    CrashLog.Log(runtimeReportingError);
+                }
+
+                result = await RenderSnippetAsync(snippet, cancellation.Token);
+                ApplyReportSummary(result, reportSession.Seal(), runtimeReportingError);
+            }
+
+            // The scope is sealed and restored before capture: detached snippet
+            // tasks retain the old, sealed scope rather than adopting a newer one.
             cancellation.Token.ThrowIfCancellationRequested();
             if (!IsCurrentRequest(requestId, generation)) return;
 
@@ -492,6 +521,7 @@ public sealed partial class MainWindow : Window
             }
 
             if (!IsCurrentRequest(requestId, generation)) return;
+            isPublishingResult = true;
             if (!await PublishResultAsync(result, generation, cancellation.Token)) return;
             CrashLog.Log(result.ExecutionSucceeded
                 ? $"Request {requestId}: {result.ExecutionKind} completed."
@@ -501,9 +531,47 @@ public sealed partial class MainWindow : Window
         {
             CrashLog.Log($"Request {requestId}: superseded or Runner closed; no result published.");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidOperationException or ArgumentException or NotSupportedException or FormatException
+            or System.Text.Json.JsonException or System.ComponentModel.Win32Exception
+            or System.Runtime.InteropServices.COMException)
         {
-            CrashLog.Log($"Request {requestId}: cannot publish result: {ex}");
+            if (isPublishingResult)
+            {
+                CrashLog.Log($"Request {requestId}: cannot publish result: {ex}");
+            }
+            else if (IsCurrentRequest(requestId, generation))
+            {
+                result ??= new RunnerResult { RequestId = requestId };
+                result.ReportSummary ??= new ProbeReportSummary();
+                if (result.FailureKind is null)
+                {
+                    FailExecution(result, "Runtime", ex);
+                }
+                else
+                {
+                    // A finalization failure must not erase an earlier repro or
+                    // reporting failure, nor make an already-failed request pass.
+                    result.ExecutionSucceeded = false;
+                    result.ExecutionError += "\nRequest finalization failed: " + RenderEngine.DescribeException(ex);
+                    CrashLog.Log($"Request {requestId}: finalization failed: {ex}");
+                }
+
+                try
+                {
+                    await PublishResultAsync(result, generation, cancellation.Token);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    CrashLog.Log($"Request {requestId}: superseded or Runner closed; no result published.");
+                }
+                catch (Exception publicationError) when (publicationError is IOException
+                    or UnauthorizedAccessException or InvalidOperationException or ArgumentException
+                    or NotSupportedException or System.Text.Json.JsonException)
+                {
+                    CrashLog.Log($"Request {requestId}: cannot publish failure result: {publicationError}");
+                }
+            }
         }
         finally
         {
@@ -522,6 +590,69 @@ public sealed partial class MainWindow : Window
             if (ReferenceEquals(_requestCancellation, cancellation)) _requestCancellation = null;
             cancellation.Dispose();
         }
+    }
+
+    private void ApplyReportSummary(
+        RunnerResult result, ProbeReportSummary summary, string? runtimeReportingError)
+    {
+        if (runtimeReportingError is not null)
+        {
+            // Preserve the session's stable sealed summary. Runtime metadata is
+            // Runner-owned, so merge its failure into the IPC summary separately.
+            summary = new ProbeReportSummary
+            {
+                CaseCount = summary.CaseCount,
+                PassedCaseCount = summary.PassedCaseCount,
+                FailedCaseCount = summary.FailedCaseCount,
+                ObservedCaseCount = summary.ObservedCaseCount,
+                CheckCount = summary.CheckCount,
+                PassedCheckCount = summary.PassedCheckCount,
+                FailedCheckCount = summary.FailedCheckCount,
+                ObservationCount = summary.ObservationCount,
+                FailureDetails = summary.FailureDetails,
+                ReportingError = summary.ReportingError is null
+                    ? runtimeReportingError
+                    : summary.ReportingError + "\n" + runtimeReportingError,
+            };
+        }
+
+        result.ReportSummary = summary;
+        if (summary.ReportingError is null && summary.FailedCheckCount == 0) return;
+
+        string error = $"Structured report failed: {summary.CaseCount} case(s), "
+            + $"{summary.CheckCount} check(s) ({summary.PassedCheckCount} passed, "
+            + $"{summary.FailedCheckCount} failed), {summary.ObservationCount} observation(s).";
+        if (summary.FailureDetails.Length > 0)
+        {
+            error += "\n" + string.Join("\n", summary.FailureDetails);
+        }
+
+        if (summary.ReportingError is not null)
+        {
+            error += "\nReporting error: " + summary.ReportingError;
+        }
+
+        result.ExecutionSucceeded = false;
+        if (result.FailureKind is null)
+        {
+            result.FailureKind = "Report";
+            result.ExecutionError = error;
+            ShowError("report", error);
+        }
+        else
+        {
+            // Keep an existing render/load/probe exception as the primary failure,
+            // but retain the collected report diagnostics in the terminal result.
+            result.ExecutionError += "\n" + error;
+        }
+
+        if (result.ExecutionKind == "Probe")
+        {
+            result.ProbeSucceeded = false;
+            result.ProbeError ??= result.ExecutionError;
+        }
+
+        CrashLog.Log($"Request {result.RequestId}: {error}");
     }
 
     private async Task<bool> PublishResultAsync(RunnerResult result, long generation, CancellationToken cancellationToken)

@@ -20,6 +20,7 @@ namespace ReproStudio.Shared;
 public sealed class NuGetFeed : IDisposable
 {
     private const string PublicSource = "https://api.nuget.org/v3/index.json";
+    private const string PublicMetadataSource = "https://www.nuget.org/api/v2/";
 
     private readonly SourceCacheContext _cacheContext = new();
     private readonly ILogger _logger = NullLogger.Instance;
@@ -133,6 +134,90 @@ public sealed class NuGetFeed : IDisposable
             .Where(v => includePrerelease || !v.IsPrerelease)
             .OrderByDescending(v => v)
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<PackageVersionInfo>> ListVersionMetadataAsync(
+        string id, bool includePrerelease, CancellationToken ct, Action<string>? reportDateWarning = null)
+    {
+        var all = new Dictionary<NuGetVersion, PackageVersionInfo>();
+        Exception? lastFailure = null;
+        foreach (SourceRepository repo in _repositories)
+        {
+            try
+            {
+                PackageMetadataResource metadata = await repo
+                    .GetResourceAsync<PackageMetadataResource>(ct).ConfigureAwait(false);
+                var versions = await metadata.GetMetadataAsync(
+                    id, includePrerelease, includeUnlisted: true, _cacheContext, _logger, ct).ConfigureAwait(false);
+                IReadOnlyDictionary<NuGetVersion, DateTimeOffset?>? originalDates = null;
+                if (UsesMirrorPublicationDates(repo.PackageSource.Source))
+                    originalDates = await ReadOriginalPublicationDatesAsync(id, ct, reportDateWarning).ConfigureAwait(false);
+                foreach (var entry in versions)
+                {
+                    NuGetVersion version = entry.Identity.Version;
+                    if (!includePrerelease && version.IsPrerelease) continue;
+                    DateTimeOffset? published = SelectPublicationDate(
+                        repo.PackageSource, version, entry.Published, originalDates);
+                    all.TryAdd(version, new(version.ToNormalizedString(), published));
+                }
+            }
+            catch (Exception ex) when (ex is FatalProtocolException or HttpRequestException or IOException)
+            {
+                lastFailure = ex;
+            }
+        }
+        if (all.Count == 0 && lastFailure is not null) throw lastFailure;
+        return all.OrderByDescending(pair => pair.Key).Select(pair => pair.Value).ToArray();
+    }
+
+    internal static bool UsesMirrorPublicationDates(string source) =>
+        Uri.TryCreate(source, UriKind.Absolute, out Uri? uri)
+        && uri.Scheme == Uri.UriSchemeHttps
+        && uri.Host.Equals("packagefeedproxy.microsoft.io", StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.TrimEnd('/').Equals("/nuget/v3/index.json", StringComparison.OrdinalIgnoreCase);
+
+    internal static DateTimeOffset? SelectPublicationDate(
+        PackageSource source, NuGetVersion version, DateTimeOffset? reported,
+        IReadOnlyDictionary<NuGetVersion, DateTimeOffset?>? originalDates)
+    {
+        // The public proxy reports mirror ingestion, and local feeds report file times.
+        // Neither is the original package publication date.
+        if (source.IsLocal) return null;
+        if (UsesMirrorPublicationDates(source.Source))
+            reported = originalDates is not null && originalDates.TryGetValue(version, out var original)
+                ? original : null;
+        return reported is { Year: > 1900 } date && date <= DateTimeOffset.UtcNow ? date : null;
+    }
+
+    private async Task<IReadOnlyDictionary<NuGetVersion, DateTimeOffset?>?> ReadOriginalPublicationDatesAsync(
+        string id, CancellationToken ct, Action<string>? reportWarning)
+    {
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lookup.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            // NuGet's v2 metadata endpoint retains original dates and is reachable
+            // on machines where api.nuget.org's v3 host is blocked.
+            SourceRepository original = Repository.Factory.GetCoreV3(
+                new PackageSource(PublicMetadataSource) { ProtocolVersion = 2 });
+            PackageMetadataResource resource = await original
+                .GetResourceAsync<PackageMetadataResource>(lookup.Token).ConfigureAwait(false);
+            var metadata = await resource.GetMetadataAsync(
+                id, includePrerelease: true, includeUnlisted: true, _cacheContext, _logger, lookup.Token).ConfigureAwait(false);
+            return metadata.GroupBy(entry => entry.Identity.Version)
+                .ToDictionary(group => group.Key, group => group.First().Published);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && reportWarning is not null)
+        {
+            reportWarning("Package dates could not be checked with NuGet.org in time. Versions are available without dates.");
+            return null;
+        }
+        catch (Exception ex) when (reportWarning is not null
+            && ex is FatalProtocolException or HttpRequestException or IOException)
+        {
+            reportWarning("Package dates could not be checked with NuGet.org. Versions are available without dates. " + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>

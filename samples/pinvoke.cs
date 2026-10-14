@@ -1,5 +1,5 @@
 // repro: P/Invoke from a repro file
-// wasdk: 2.3.1
+// winappsdk: 2.3.1
 
 // A repro can declare its own using directives. The runner prepends the common
 // WinUI ones, so duplicates like the System line below are fine - C# treats a

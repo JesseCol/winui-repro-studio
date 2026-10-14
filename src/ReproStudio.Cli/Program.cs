@@ -52,7 +52,7 @@ internal static class Program
         }
         catch (OperationCanceledException)
         {
-            return 0;
+            return options.Watch ? 0 : 1;
         }
 #pragma warning disable CA1031 // Top level: turn any escaped exception into a message plus an exit code.
         catch (Exception ex)

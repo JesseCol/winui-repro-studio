@@ -26,12 +26,12 @@ public sealed class RunnerHost : IDisposable
     private readonly PackagedRunnerLauncher _packagedLauncher;
     private Process? _process;
 
-    public RunnerHost(PackagedRunnerLauncher packagedLauncher)
+    public RunnerHost(PackagedRunnerLauncher packagedLauncher, string? requestRoot = null)
     {
         _packagedLauncher = packagedLauncher ?? throw new ArgumentNullException(nameof(packagedLauncher));
 
         string dir = Path.Combine(
-            Path.GetTempPath(),
+            requestRoot ?? Path.GetTempPath(),
             "winui-repro-app",
             "runner-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
@@ -63,10 +63,12 @@ public sealed class RunnerHost : IDisposable
 
     public string RequestPath => _requestPath;
 
-    public Guid WriteRequest(Snippet snippet)
+    public Guid WriteRequest(Snippet snippet, Guid? requestId = null)
     {
         ArgumentNullException.ThrowIfNull(snippet);
-        snippet.RequestId = Guid.NewGuid();
+        if (requestId == Guid.Empty)
+            throw new ArgumentException("A request ID must not be empty.", nameof(requestId));
+        snippet.RequestId = requestId ?? Guid.NewGuid();
         SnippetIo.WriteAtomic(_requestPath, snippet);
         return snippet.RequestId;
     }

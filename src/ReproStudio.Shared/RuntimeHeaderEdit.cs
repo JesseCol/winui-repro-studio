@@ -36,17 +36,22 @@ public sealed class RuntimeHeaderEdit
         ArgumentNullException.ThrowIfNull(expectedSourceText);
         RuntimeHeaderEdit edit = Read(path);
         if (!string.Equals(edit.Text, expectedSourceText, StringComparison.Ordinal))
-            throw new IOException("The repro changed since this preview was sent. No headers were saved. Reopen Runtime and retry.");
+            throw new IOException("The repro changed since this preview was sent. No headers were saved. Reopen Versions and retry.");
         return edit;
     }
 
-    public static void ValidateChoice(string kind, string value)
+    public static void ValidateChoice(string kind, string value, bool allowRuntimeTokens = true)
     {
         if (kind is not ("wasdk" or "winui") || string.IsNullOrWhiteSpace(value)
             || value != value.Trim() || value.Any(char.IsControl))
         {
-            throw new ArgumentException("Choose either a Windows App SDK version or a WinUI version/package.");
+            throw new ArgumentException("Choose a WinAppRuntime version or a WinUI version/package.");
         }
+
+        if (allowRuntimeTokens && (value.Equals("default", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("match", StringComparison.OrdinalIgnoreCase)
+            || value.Equals(kind == "wasdk" ? "latest" : "runtime", StringComparison.OrdinalIgnoreCase)))
+            return;
 
         if (kind == "winui" && value.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase))
         {
@@ -62,7 +67,28 @@ public sealed class RuntimeHeaderEdit
     public static string Rewrite(string text, string kind, string value, string? sdk = null)
     {
         ValidateChoice(kind, value);
-        sdk = SdkSelection.Normalize(sdk);
+        string? normalizedSdk = sdk is null ? null : SdkSelection.Normalize(sdk);
+        string[] headers = normalizedSdk is null
+            ? ["// " + kind + ": " + value]
+            : ["// " + kind + ": " + value, "// sdk: " + normalizedSdk];
+        return RewriteCore(text, headers);
+    }
+
+    public static string Rewrite(string text, SdkRuntimeSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        selection = selection.Normalize();
+        return RewriteCore(text,
+        [
+            "// winappsdk: " + SdkSelection.Normalize(selection.WinAppSdk),
+            "// winui-sdk: " + (selection.WinUiSdk ?? "default"),
+            "// winapp-runtime: " + selection.WinAppRuntime,
+            "// winui-runtime: " + selection.WinUiRuntime,
+        ]);
+    }
+
+    private static string RewriteCore(string text, string[] headers)
+    {
         string newline = "\n";
         int firstNewline = text.IndexOfAny(['\r', '\n']);
         if (firstNewline >= 0)
@@ -70,8 +96,7 @@ public sealed class RuntimeHeaderEdit
                 ? (firstNewline + 1 < text.Length && text[firstNewline + 1] == '\n' ? "\r\n" : "\r")
                 : "\n";
 
-        var result = new StringBuilder("// " + kind + ": " + value + newline);
-        if (sdk != "match") result.Append("// sdk: ").Append(sdk).Append(newline);
+        var result = new StringBuilder(string.Join(newline, headers) + newline);
         bool inHeader = true;
         for (int start = 0; start < text.Length;)
         {
@@ -91,7 +116,11 @@ public sealed class RuntimeHeaderEdit
                     string key = colon < 0 ? string.Empty : comment[..colon].Trim();
                     remove = key.Equals("wasdk", StringComparison.OrdinalIgnoreCase)
                         || key.Equals("winui", StringComparison.OrdinalIgnoreCase)
-                        || key.Equals("sdk", StringComparison.OrdinalIgnoreCase);
+                        || key.Equals("sdk", StringComparison.OrdinalIgnoreCase)
+                        || key.Equals("winappsdk", StringComparison.OrdinalIgnoreCase)
+                        || key.Equals("winui-sdk", StringComparison.OrdinalIgnoreCase)
+                        || key.Equals("winapp-runtime", StringComparison.OrdinalIgnoreCase)
+                        || key.Equals("winui-runtime", StringComparison.OrdinalIgnoreCase);
                 }
             }
             if (!remove) result.Append(text, start, next - start);
@@ -101,8 +130,13 @@ public sealed class RuntimeHeaderEdit
     }
 
     public string Commit(string path, string kind, string value, string? sdk = null)
+        => CommitText(path, Rewrite(Text, kind, value, sdk));
+
+    public string Commit(string path, SdkRuntimeSelection selection)
+        => CommitText(path, Rewrite(Text, selection));
+
+    private string CommitText(string path, string text)
     {
-        string text = Rewrite(Text, kind, value, sdk);
         byte[] body = _encoding.GetBytes(text);
         byte[] replacement = new byte[_preambleLength + body.Length];
         _original.AsSpan(0, _preambleLength).CopyTo(replacement);
@@ -114,7 +148,7 @@ public sealed class RuntimeHeaderEdit
         using var memory = new MemoryStream();
         stream.CopyTo(memory);
         if (!memory.ToArray().AsSpan().SequenceEqual(_original))
-            throw new IOException("The repro changed while preparing the runtime. No headers were saved. Reopen Runtime and retry.");
+            throw new IOException("The repro changed while preparing the SDK and runtime. No headers were saved. Reopen Versions and retry.");
 
         if (replacement.AsSpan().SequenceEqual(_original)) return text;
         try

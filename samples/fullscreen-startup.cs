@@ -1,5 +1,5 @@
 // repro: Open directly in fullscreen
-// wasdk: 2.2
+// winappsdk: 2.2
 // payload: none
 
 using Microsoft.UI.Xaml.Markup;

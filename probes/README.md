@@ -57,7 +57,7 @@ To answer the question against a candidate build rather than stock, point it at
 a package or a folder of loose files:
 
 ```powershell
-ReproStudio.exe probes\skip-window-redirection-surface.cs --winui <path.nupkg>
+ReproStudio.exe probes\skip-window-redirection-surface.cs --winappsdk from-winui --winui-sdk <path.nupkg>
 ReproStudio.exe probes\skip-window-redirection-surface.cs --payload <folder>
 ```
 

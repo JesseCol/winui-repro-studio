@@ -25,8 +25,8 @@
       DLLs sitting NEXT TO the exe. A framework-dependent build instead uses the
       bootstrapper to find an *installed* framework, which defeats the whole point
       (dropping a different version's DLLs next to the exe would be ignored). The
-      host provisioner overlays each target version's native DLLs (native only, so
-      the compiled-in managed assemblies keep matching) onto a fresh copy of the base.
+      host provisioner prepares a coherent managed SDK graph and an independent
+      native runtime graph in a fresh copy of the base before starting the Runner.
 
       SelfContained applies the same idea to .NET itself, so the runner also carries
       its own runtime. Without it the target machine would need a matching .NET
@@ -37,7 +37,7 @@
     <SelfContained>true</SelfContained>
     <EnableMsixTooling>false</EnableMsixTooling>
 
-    <!-- WASDK version is overridable so the host can publish a runner per version. -->
+    <!-- Development builds can override the SDK used to build the base Runner. -->
     <WasdkVersion Condition="'$(WasdkVersion)' == ''">2.2.0</WasdkVersion>
   </PropertyGroup>
 

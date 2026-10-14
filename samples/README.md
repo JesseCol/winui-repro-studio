@@ -20,15 +20,15 @@ to run another repro. Every save refreshes the runner; Ctrl+C stops it.
 
 Press **V** in the watching console, or use `.\ReproStudio.exe --list`, to see
 available WASDK versions. Launch with `--prerelease` to include previews.
-Copy a version into the file's `// wasdk:`
+Copy a version into the file's `// winappsdk:`
 header and save to switch. Unpinned samples use the newest stable version;
 the pinned teaching examples use WASDK 2.x.
 
 | File | What it shows |
 |---|---|
-| [hello.cs](hello.cs) | A compact hello-world card showing XAML controls, `ReproContext`, named elements, events, awaited work, logging, and live UI updates. |
+| [hello.cs](hello.cs) | A compact hello-world card showing named controls, direct root/Window parameters, events, awaited work, logging, live UI updates, and commented lifecycle hooks. |
 | [counter.cs](counter.cs) | C# driving the XAML (a click counter), plus `theme: Dark`. |
-| [one-shot-probe.cs](one-shot-probe.cs) | An awaited `ProbeAsync` that runs after loading and layout, then lets the CLI stop the Runner. |
+| [one-shot-probe.cs](one-shot-probe.cs) | An awaited `ProbeAsync` with named checks and measurements through `Log("@result ...")`. |
 | [fullscreen-startup.cs](fullscreen-startup.cs) | A new WinUI window with the AppWindow FullScreen presenter set before its first `Activate()`. Escape or the close button returns to the preview. |
 | [full-header.cs](full-header.cs) | Launch and display headers, annotated. Good starting point for a new repro. |
 | [pinvoke.cs](pinvoke.cs) | Your own `using` directives and `[DllImport]`. Gets the HWND and calls into `dwmapi`. |
@@ -43,14 +43,24 @@ Copy a sample before turning it into your own bug. The default no-file launch
 opens a build copy; passing `samples\hello.cs` from the repo root opens the source
 file instead. Keep the `class Repro` wrapper and `const string Xaml` literal.
 
+To save the probe's structured records and runtime metadata:
+
+```powershell
+dotnet run -- samples\one-shot-probe.cs --no-watch --results results\probe.jsonl
+```
+
+Choose a new output filename each time. A failed check does not stop later checks,
+but it makes the completed one-shot run return nonzero.
+
 ## The format, in one breath
 
 ```csharp
 // repro:      My cool bug     <- friendly name
-// sdk:        match           <- API surface: match | base | WASDK version
-// wasdk:      2.2             <- partial ok; newest 2.2.x wins
-// winui:      default         <- version | path to a .nupkg | default
-// payload:    none            <- folder of files to copy over the runner
+// winappsdk:       2.2        <- managed APIs; newest 2.2.x wins; default is latest stable
+// winui-sdk:       default    <- WinUI managed APIs: version | full .nupkg | default
+// winapp-runtime:  match      <- native runtime follows WinAppSDK, unless overridden
+// winui-runtime:   match      <- native WinUI follows WinUI SDK, unless overridden
+// payload:    none            <- native .dll path | folder | none
 // packaged:   no              <- give the runner package identity
 // theme:      Dark            <- Default | Light | Dark
 // flow:       LeftToRight     <- LeftToRight | RightToLeft
@@ -61,7 +71,7 @@ file instead. Keep the `class Repro` wrapper and `const string Xaml` literal.
 class Repro
 {
     const string Xaml = """ <StackPanel/> """;
-    static void Setup(ReproContext context) { /* synchronous setup */ }
+    static void Setup(FrameworkElement root, Window window) { /* synchronous setup */ }
 }
 ```
 
@@ -73,12 +83,19 @@ Two kinds of key:
 | Kind | Keys | On save |
 |---|---|---|
 | Live | `theme`, `flow`, `background`, `win32`, and the XAML/C# itself | re-renders in place |
-| Launch-time | `sdk`, `wasdk`, `winui`, `payload`, `packaged`, `dpi` | provisions and relaunches the runner |
+| Launch-time | `winappsdk`, `winui-sdk`, `winapp-runtime`, `winui-runtime`, `payload`, `packaged`, `dpi` | provisions and relaunches the runner |
 
-The SDK/API surface matches the native runtime by default. Add `// sdk: <version>`
-to compile against a different Windows App SDK, or `// sdk: base` to keep the
-bundled API surface. This is separate from choosing WASDK or WinUI as the native
-runtime source. New SDK APIs can compile but fail when called on an older runtime.
+Choose WinAppSDK and optionally WinUI SDK for the APIs to compile against.
+Use `winappsdk: from-winui` with a `winui-sdk` version or full `.nupkg` to let
+that package's dependencies choose the SDK stack instead.
+Both runtimes match their SDK by default. Choose WinAppRuntime and WinUI Runtime
+independently for compatibility work; `winui-runtime: runtime` takes WinUI from
+the selected WinAppRuntime instead of WinUI SDK.
+Alternatively, `winapp-runtime: from-winui` with an explicit `winui-runtime`
+package lets that package's dependencies choose the native stack independently.
+`winappsdk: base` keeps
+bundled APIs and cannot take a WinUI SDK override. Legacy `sdk`, `wasdk`, and
+`winui` headers still work. New SDK APIs can compile but fail on an older runtime.
 See the [SDK/runtime guide](../docs/guide.md#sdkapi-and-runtime).
 
 Pin is a Runner toolbar preference shared across launches, not a repro header.
@@ -95,18 +112,19 @@ Legacy `// topmost:` comments are ignored and left untouched.
 | Member | When it runs | Use it for |
 |---|---|---|
 | `OnProcessLaunch()` | Before WinUI starts; changing it relaunches the process | Process-wide state that must precede XAML initialization |
-| `Setup(ReproContext)` | Every render, on the UI thread, before the repro root is attached | Data, event handlers, and synchronous initialization |
-| `ProbeAsync(ReproContext, CancellationToken)` | After attachment, `Loaded`, `XamlRoot`, and initial layout | Finite actions, waits, and measurements |
+| `Setup(FrameworkElement, Window)` | Every render, on the UI thread, before the repro root is attached | Data, event handlers, and synchronous initialization |
+| `ProbeAsync(FrameworkElement, Window, CancellationToken)` | After attachment, `Loaded`, `XamlRoot`, and initial layout | Finite actions, waits, and measurements |
 
 The exact probe signature is:
 
 ```csharp
 static async Task ProbeAsync(
-    ReproContext context,
+    FrameworkElement root,
+    Window window,
     CancellationToken cancellationToken)
 {
     await Task.Delay(100, cancellationToken);
-    Log($"Width: {context.Root.ActualWidth}");
+    Log($"Width: {root.ActualWidth}");
 }
 ```
 
@@ -115,9 +133,11 @@ task, reports exceptions or timeout, then stops the Runner. In watch mode, the
 Runner stays open and runs the probe again after each save. A requested screenshot
 is taken after successful probe completion.
 
-`ReproContext` supplies `Root`, `Window`, `DispatcherQueue`, and `RequestId`.
-Existing `Setup(FrameworkElement)`, `Setup(Window)`, and
-`Setup(FrameworkElement, Window)` repros remain supported.
+Parameters expose the parsed root and host Window directly. Both expose
+`DispatcherQueue`. `Setup(FrameworkElement)`, `Setup(Window)`, and `Setup()`
+also work when fewer inputs are needed. Unsupported parameter types are errors.
+Copy hello's commented hooks and uncomment one block to try it; keep only one
+method with each lifecycle name.
 
 ## Writing your own
 
@@ -126,7 +146,7 @@ Two traps that cost real time, both of which look like the tool is broken:
 - **`Path` is ambiguous.** The runner auto-imports `Microsoft.UI.Xaml.Shapes`,
   which has its own `Path`. Write `System.IO.Path` in full. Adding
   `using System.IO;` doesn't fix it; it makes it worse.
-- **A missing `// wasdk:` header is silent.** The file runs against whatever the
+- **A missing `// winappsdk:` header is silent.** The file runs against whatever the
   command line or default picks. If you are comparing two repro files, pin the
   version in both or you may be comparing versions rather than code.
 

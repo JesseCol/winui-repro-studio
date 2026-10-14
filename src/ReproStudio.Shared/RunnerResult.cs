@@ -3,7 +3,7 @@ namespace ReproStudio.Shared;
 /// <summary>A completed Runner request, correlated with its original request.</summary>
 public sealed class RunnerResult
 {
-    public int SchemaVersion { get; set; } = 2;
+    public int SchemaVersion { get; set; } = 3;
 
     public Guid RequestId { get; set; }
 
@@ -12,7 +12,7 @@ public sealed class RunnerResult
 
     public bool ExecutionSucceeded { get; set; }
 
-    /// <summary>Xaml, Compile, Contract, Setup, Load, Probe, Capture, or Runtime.</summary>
+    /// <summary>Xaml, Compile, Contract, Setup, Load, Probe, Report, Capture, or Runtime.</summary>
     public string? FailureKind { get; set; }
 
     public string? ExecutionError { get; set; }
@@ -21,10 +21,13 @@ public sealed class RunnerResult
 
     public string? RenderError { get; set; }
 
-    /// <summary>Null for interactive requests, otherwise whether ProbeAsync completed.</summary>
+    /// <summary>Null for interactive requests; otherwise probe and reported-check success.</summary>
     public bool? ProbeSucceeded { get; set; }
 
     public string? ProbeError { get; set; }
+
+    /// <summary>Structured probe counts and reporting errors; absent from legacy responses.</summary>
+    public ProbeReportSummary? ReportSummary { get; set; }
 
     public string? ScreenshotPath { get; set; }
 

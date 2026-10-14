@@ -17,12 +17,6 @@ internal sealed partial class ReproSession : IDisposable
     /// <summary>How long to wait after a file change, so one save is one reload.</summary>
     private static readonly TimeSpan SaveDebounce = TimeSpan.FromMilliseconds(150);
 
-    /// <summary>
-    /// Longer debounce for the payload folder. Copying a runtime DLL in takes a moment
-    /// and raises events throughout, so a save-sized delay would fire mid-copy.
-    /// </summary>
-    private static readonly TimeSpan PayloadDebounce = TimeSpan.FromSeconds(2);
-
     /// <summary>How often to notice that the runner died on its own.</summary>
     private static readonly TimeSpan HealthInterval = TimeSpan.FromSeconds(1);
 
@@ -32,6 +26,7 @@ internal sealed partial class ReproSession : IDisposable
     private readonly AppLayout _layout;
     private readonly string _filePath;
     private readonly string? _screenshotPath;
+    private readonly string? _resultsPath;
     private readonly TimeSpan _executionTimeout;
 
     private readonly RunnerProvisioner _provisioner;
@@ -44,7 +39,6 @@ internal sealed partial class ReproSession : IDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private FileSystemWatcher? _watcher;
-    private FileSystemWatcher? _payloadWatcher;
     private System.Threading.Timer? _debounce;
     private CancellationToken _ct;
 
@@ -52,6 +46,7 @@ internal sealed partial class ReproSession : IDisposable
 
     /// <summary>Shared by version resolution and the console shortcut; failed lookups can retry.</summary>
     private Task<IReadOnlyList<string>>? _versionsTask;
+    private Task<IReadOnlyList<string>>? _winUiVersionsTask;
 
     private volatile bool _canReadKeys;
 
@@ -73,8 +68,10 @@ internal sealed partial class ReproSession : IDisposable
     private Guid _timedOutResult;
     private long _requestDeadline;
     private bool _leaveRunnerRunning;
+    private bool _reportingFailed;
+    private readonly List<Guid> _retiredRequests = [];
 
-    public ReproSession(CliOptions options, AppLayout layout)
+    public ReproSession(CliOptions options, AppLayout layout, string? requestRoot = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(layout);
@@ -88,29 +85,34 @@ internal sealed partial class ReproSession : IDisposable
             ? Path.GetFullPath(screenshot)
             : options.Headless ? Path.GetFullPath("ReproStudio.png") : null;
         _executionTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+        _resultsPath = options.Results is { } results ? Path.GetFullPath(results) : null;
 
         // A nuget.config next to the repro file is honoured, so a repro can travel with
         // the feed it needs (an internal WinUI feed, say).
         _provisioner = new RunnerProvisioner(layout.CacheRoot, Path.GetDirectoryName(_filePath));
-        _host = new RunnerHost(new PackagedRunnerLauncher());
+        _host = new RunnerHost(new PackagedRunnerLauncher(), requestRoot);
     }
 
     /// <summary>
-    /// Everything that forces a new runner process when it changes. <see cref="Version"/> is
-    /// null when a WinUI package is standing on its own: the package's declared dependencies
-    /// pick the stack, so there is no Windows App SDK version to name.
+    /// Everything that forces a new runner process when it changes. <see cref="Version"/>
+    /// retains the native match token until provisioning. Advanced SDK match with a
+    /// standalone WinUI Runtime package follows that package's dependency graph.
     /// </summary>
     private readonly record struct LaunchPlan(
         string? Version,
         string Sdk,
+        string WinUiRuntimeMode,
         string WinUiKey,
+        string SdkWinUiKey,
         string PayloadKey,
         string ProcessLaunchKey,
         bool Packaged,
         int Dpi)
     {
-        public string Describe(bool includePackageIdentity = true) => "API " + Sdk + "; native " + (Version ?? "winui-only")
-            + (WinUiKey.Length == 0 ? string.Empty : " + winui " + WinUiKey)
+        public string Describe(bool includePackageIdentity = true) => "WinAppSDK " + Sdk
+            + (SdkWinUiKey.Length == 0 ? string.Empty : " + WinUI SDK " + SdkWinUiKey)
+            + "; WinAppRuntime " + (Version ?? "from WinUI dependencies")
+            + " + WinUI Runtime " + (WinUiKey.Length == 0 ? WinUiRuntimeMode : WinUiKey)
             + (PayloadKey.Length == 0 ? string.Empty : " + payload " + PayloadKey)
             + (ProcessLaunchKey.Length == 0 ? string.Empty : " + process launch hook")
             + (includePackageIdentity && Packaged ? " (packaged)" : string.Empty);
@@ -118,6 +120,31 @@ internal sealed partial class ReproSession : IDisposable
 
     /// <summary>Runs the repro. Returns a process exit code.</summary>
     public async Task<int> RunAsync(CancellationToken ct)
+    {
+        int exitCode;
+        try
+        {
+            exitCode = await RunCoreAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!_leaveRunnerRunning)
+                _host.Stop();
+            FinishRetiredReports();
+            if (_requestId != Guid.Empty && _requestId != _reportedResult)
+            {
+                if (ReadCurrentResult() is { } result)
+                    ReportResult(result);
+                else
+                    CompleteReport(_requestId, null, false,
+                        ct.IsCancellationRequested ? "cancelled" : "failed",
+                        "The host stopped without receiving a terminal Runner result.");
+            }
+        }
+        return _reportingFailed ? 1 : exitCode;
+    }
+
+    private async Task<int> RunCoreAsync(CancellationToken ct)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _ct = cancellation.Token;
@@ -135,6 +162,26 @@ internal sealed partial class ReproSession : IDisposable
         {
             Log.Error("The screenshot path must not overwrite the repro file.");
             return 1;
+        }
+
+        if (_resultsPath is not null)
+        {
+            if (string.Equals(_resultsPath, _filePath, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(_resultsPath, _screenshotPath, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Error("The results path must differ from the repro and screenshot paths.");
+                return 1;
+            }
+            try
+            {
+                ProbeReportIo.Create(_resultsPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Error("Could not create a new results file: " + ex.Message);
+                return 1;
+            }
+            Log.Field("results", _resultsPath);
         }
 
         if (!_layout.HasBaseRunner)
@@ -257,6 +304,9 @@ internal sealed partial class ReproSession : IDisposable
             {
                 Log.Error("The runner exited before completing the request.");
                 ReportRunnerLog();
+                FinishRetiredReports();
+                CompleteReport(_requestId, null, false, "crashed",
+                    "The Runner exited before completing the request.");
                 return null;
             }
 
@@ -266,6 +316,10 @@ internal sealed partial class ReproSession : IDisposable
         Log.Error($"The runner did not complete the request within {_options.TimeoutSeconds} seconds.");
         Log.Detail("Expected result: " + _host.ResultPath);
         ReportRunnerLog();
+        _host.Stop();
+        FinishRetiredReports();
+        CompleteReport(_requestId, null, false, "timedOut",
+            $"The Runner did not complete within {_options.TimeoutSeconds} seconds.");
         return null;
     }
 
@@ -276,6 +330,16 @@ internal sealed partial class ReproSession : IDisposable
     }
 
     private bool ReportResult(RunnerResult result)
+    {
+        FinishRetiredReports();
+        bool success = PrintResult(result);
+        CompleteReport(result.RequestId, result, success, success ? "passed" : "failed",
+            result.CaptureError ?? result.ExecutionError ?? result.RenderError
+                ?? (!success ? "Execution or requested screenshot failed." : null));
+        return success && !_reportingFailed;
+    }
+
+    private bool PrintResult(RunnerResult result)
     {
         _reportedResult = result.RequestId;
         bool success = result.SchemaVersion >= 2
@@ -296,6 +360,16 @@ internal sealed partial class ReproSession : IDisposable
             Log.Error((result.FailureKind ?? "Execution") + " failed: "
                 + (result.ExecutionError ?? "The runner supplied no error detail."));
         }
+
+        if (result.ReportSummary is { } summary && (summary.CheckCount > 0 || summary.ObservationCount > 0))
+        {
+            Log.Field("checks", $"{summary.PassedCheckCount} passed, {summary.FailedCheckCount} failed"
+                + $"; {summary.CaseCount} case(s), {summary.ObservationCount} observation record(s)");
+            foreach (string failure in summary.FailureDetails)
+                Log.Error(failure);
+        }
+        if (result.ReportSummary?.ReportingError is { } reportingError && result.FailureKind != "Report")
+            Log.Error("Reporting failed: " + reportingError);
 
         if (string.Equals(result.ExecutionKind, "Probe", StringComparison.OrdinalIgnoreCase)
             && success)
@@ -336,10 +410,46 @@ internal sealed partial class ReproSession : IDisposable
         return success;
     }
 
+    private void CompleteReport(Guid requestId, RunnerResult? result, bool success, string status, string? error)
+    {
+        if (requestId == _requestId)
+            _reportedResult = requestId;
+        if (_resultsPath is null)
+            return;
+        try
+        {
+            ProbeReportSummary summary = result?.ReportSummary
+                ?? ProbeReportIo.ReadSummary(_resultsPath, requestId);
+            ProbeReportIo.Append(_resultsPath, new ProbeReportEvent
+            {
+                Type = "complete",
+                RequestId = requestId,
+                Summary = summary,
+                Status = status,
+                Completed = result is not null,
+                ExecutionSucceeded = success,
+                ExecutionKind = result?.ExecutionKind,
+                Error = error,
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+            or FormatException)
+        {
+            _reportingFailed = true;
+            Log.Error("Could not persist the request outcome: " + ex.Message);
+        }
+    }
+
+    private void FinishRetiredReports()
+    {
+        foreach (Guid requestId in _retiredRequests)
+            CompleteReport(requestId, null, false, "superseded", "A newer request replaced this request.");
+        _retiredRequests.Clear();
+    }
+
     public void Dispose()
     {
         _watcher?.Dispose();
-        _payloadWatcher?.Dispose();
         _debounce?.Dispose();
         _gate.Dispose();
 
@@ -377,34 +487,49 @@ internal sealed partial class ReproSession : IDisposable
 
         LaunchPlan plan;
         WinUiOverride? winui;
+        WinUiOverride? sdkWinui;
         RunnerPayload? payload;
+        SdkRuntimeSelection selection;
         try
         {
-            winui = ResolveWinUi(parsed.WinUiToken);
+            selection = ReadVersionSelection(parsed);
+            winui = await ResolveWinUiTokenAsync(selection.WinUiRuntime, _ct).ConfigureAwait(false);
+            sdkWinui = await ResolveWinUiTokenAsync(selection.WinUiSdk, _ct).ConfigureAwait(false);
             payload = ResolvePayload(parsed.PayloadDir);
-            string? version = await ResolveVersionAsync(parsed.WasdkVersion, winui).ConfigureAwait(false);
+            string? version = await ResolveVersionAsync(selection.WinAppRuntime, _ct).ConfigureAwait(false);
+            string sdk = await ResolveSdkAsync(selection.WinAppSdk, _ct).ConfigureAwait(false);
             plan = new LaunchPlan(
                 version,
-                await ResolveSdkAsync((_useRuntimeHeaders ? null : _options.Sdk) ?? parsed.Sdk, _ct).ConfigureAwait(false),
+                sdk,
+                selection.WinUiRuntime!,
                 winui?.CacheKey ?? string.Empty,
+                sdkWinui?.CacheKey ?? string.Empty,
                 payload?.Fingerprint ?? string.Empty,
                 parsed.ProcessLaunchKey,
                 _options.Packaged ?? parsed.Packaged ?? false,
                 parsed.Dpi ?? 100);
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidOperationException or TaskCanceledException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidOperationException or TaskCanceledException or ArgumentException or UnauthorizedAccessException)
         {
             Log.Error(ex.Message);
             return false;
         }
 
-        Snippet snippet = BuildSnippet(parsed, plan, winui);
+        Snippet snippet = BuildSnippet(parsed, plan, winui, sdkWinui, selection);
 
         if (_running == plan)
         {
             // The header commit's watcher event must not render twice after a UI restart.
             if (isHeaderNotification) return true;
-            WriteRenderRequest(snippet, text);
+            try
+            {
+                WriteRenderRequest(snippet, text);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Error("Could not publish the render request: " + ex.Message);
+                return false;
+            }
             _requestDeadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
             Log.Event("pushed" + (parsed.Title is { Length: > 0 } t ? "  " + t : string.Empty));
             return true;
@@ -415,26 +540,29 @@ internal sealed partial class ReproSession : IDisposable
             Log.Event("relaunching: " + plan.Describe());
         }
 
-        return await ProvisionAndLaunchAsync(plan, winui, payload, snippet, text, firstRun).ConfigureAwait(false);
+        return await ProvisionAndLaunchAsync(plan, winui, sdkWinui, payload, snippet, text, firstRun).ConfigureAwait(false);
     }
 
-    private async Task<bool> ProvisionAndLaunchAsync(LaunchPlan plan, WinUiOverride? winui, RunnerPayload? payload, Snippet snippet, string sourceText, bool firstRun)
+    private async Task<bool> ProvisionAndLaunchAsync(LaunchPlan plan, WinUiOverride? winui, WinUiOverride? sdkWinui, RunnerPayload? payload, Snippet snippet, string sourceText, bool firstRun)
     {
         if (firstRun)
         {
             Log.Step("prepare runner");
-            Log.Field("API choice", plan.Sdk);
+            Log.Field("WinAppSDK", plan.Sdk);
+            Log.Field("WinUI SDK", sdkWinui?.LocalNupkgPath ?? sdkWinui?.NuGetVersion ?? "from WinAppSDK selection");
+            if (plan.Sdk == "from-winui")
+                Log.Detail("WinUI SDK package dependencies select WinAppSDK components; matching runtimes use the same graph.");
             if (plan.Version is not null)
             {
-                Log.Field("wasdk", plan.Version);
+                Log.Field("WinAppRuntime", plan.Version);
             }
 
             if (winui is not null)
             {
-                Log.Field("winui", winui.LocalNupkgPath ?? winui.NuGetVersion ?? "default");
-                if (plan.Version is null)
+                Log.Field("WinUI Runtime", winui.LocalNupkgPath ?? winui.NuGetVersion ?? "default");
+                if (plan.Sdk == "match" && plan.Version == "match")
                 {
-                    Log.Detail("No Windows App SDK version asked for, so this package's own dependencies pick the stack.");
+                    Log.Detail("WinAppSDK match with no explicit WinAppRuntime version uses this WinUI Runtime package's dependencies.");
                 }
             }
 
@@ -455,14 +583,15 @@ internal sealed partial class ReproSession : IDisposable
         {
             var progress = new Progress<ProvisionProgress>(p => Log.Detail(p.Message));
             exe = await _provisioner
-                .EnsureRunnerAsync(plan.Version, _layout.BaseRunnerDir, winui, payload, progress, _ct, plan.Sdk)
+                .EnsureRunnerAsync(plan.Version, _layout.BaseRunnerDir, winui, payload, progress, _ct, plan.Sdk, sdkWinui,
+                    selection: ResolvedSelection(plan, winui, sdkWinui), includePrerelease: _options.Prerelease)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             return false;
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
             Log.Error("Could not prepare a runner for " + plan.Describe() + ": " + ex.Message);
             if (ex.Message.Contains("not found on any package source", StringComparison.Ordinal))
@@ -487,7 +616,45 @@ internal sealed partial class ReproSession : IDisposable
 
     private void WriteRenderRequest(Snippet snippet, string sourceText)
     {
-        _requestId = _host.WriteRequest(snippet);
+        if (snippet.Pair is { } pair)
+            snippet.WasdkVersion = pair.NativeWinAppRuntimeVersion ?? pair.NativeWasdkVersion;
+        if (_requestId != _reportedResult && _requestId != Guid.Empty)
+        {
+            if (ReadCurrentResult() is { } result)
+                ReportResult(result);
+        }
+        Guid nextRequestId = Guid.NewGuid();
+        if (_resultsPath is not null)
+        {
+            try
+            {
+                ProbeReportIo.Append(_resultsPath, new ProbeReportEvent
+                {
+                    Type = "start",
+                    RequestId = nextRequestId,
+                    Pair = snippet.Pair,
+                    VersionSelection = snippet.VersionSelection,
+                    SourcePath = _filePath,
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _reportingFailed = true;
+                throw;
+            }
+        }
+        try
+        {
+            _host.WriteRequest(snippet, nextRequestId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CompleteReport(nextRequestId, null, false, "failed", "Could not publish the request: " + ex.Message);
+            throw;
+        }
+        if (_requestId != _reportedResult && _requestId != Guid.Empty)
+            _retiredRequests.Add(_requestId);
+        _requestId = nextRequestId;
         _requestSourceText = sourceText;
     }
 
@@ -495,9 +662,9 @@ internal sealed partial class ReproSession : IDisposable
     {
         snippet.Pair = RunnerPairManifest.Read(Path.GetDirectoryName(exe)!)?.Pair
             ?? throw new InvalidOperationException("Provisioned Runner is missing verified SDK/runtime metadata.");
-        Log.Field("API/SDK", snippet.Pair.ApiLabel);
-        Log.Field("native", snippet.Pair.NativeLabel);
-        Log.Field("managed", "Microsoft.WinUI " + snippet.Pair.WinUiFileVersion, snippet.Pair.RuntimeIdentifier);
+        Log.Field("build against", snippet.Pair.ApiLabel);
+        Log.Field("run against", snippet.Pair.NativeLabel);
+        Log.Field("WinUI SDK DLL", "Microsoft.WinUI " + snippet.Pair.WinUiFileVersion, snippet.Pair.RuntimeIdentifier);
         if (firstRun)
         {
             Log.Step("launch");
@@ -508,7 +675,16 @@ internal sealed partial class ReproSession : IDisposable
         // Do not let the old runtime render a request claiming the new runtime.
         // Provisioning and all fallible source preflight happened before this point.
         _host.Stop();
-        WriteRenderRequest(snippet, sourceText);
+        try
+        {
+            WriteRenderRequest(snippet, sourceText);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("Could not publish the render request: " + ex.Message);
+            return false;
+        }
+        FinishRetiredReports();
         RunnerHost.LaunchResult result = await _host
             .LaunchAsync(
                 exe,
@@ -523,6 +699,7 @@ internal sealed partial class ReproSession : IDisposable
             Log.Error("The runner did not start." + result.ModeNote);
             ReportRunnerLog();
             _running = null;
+            CompleteReport(_requestId, null, false, "failed", "The Runner did not start.");
             return false;
         }
 
@@ -552,15 +729,32 @@ internal sealed partial class ReproSession : IDisposable
         return true;
     }
 
-    private Snippet BuildSnippet(ParsedSnippetFile parsed, LaunchPlan plan, WinUiOverride? winui) => new()
+    private SdkRuntimeSelection ReadVersionSelection(ParsedSnippetFile parsed) => SdkRuntimeSelection.FromSource(
+        parsed, _filePath, _useRuntimeHeaders ? null : _options.Sdk, _useRuntimeHeaders ? null : _options.SdkWinUi,
+        _useRuntimeHeaders ? null : _options.Wasdk, _useRuntimeHeaders ? null : _options.WinUi);
+
+    private static SdkRuntimeSelection ResolvedSelection(LaunchPlan plan, WinUiOverride? winui, WinUiOverride? sdkWinui) => new()
+    {
+        WinAppSdk = plan.Sdk,
+        WinUiSdk = sdkWinui?.LocalNupkgPath ?? sdkWinui?.NuGetVersion,
+        WinAppRuntime = plan.Version,
+        WinUiRuntime = winui?.LocalNupkgPath ?? winui?.NuGetVersion ?? plan.WinUiRuntimeMode,
+    };
+
+    private Snippet BuildSnippet(ParsedSnippetFile parsed, LaunchPlan plan, WinUiOverride? winui, WinUiOverride? sdkWinui,
+        SdkRuntimeSelection selection) => new()
     {
         SourcePath = _filePath,
         PreferencesPath = RunnerPreferences.GetPath(_layout.CacheRoot),
+        ResultsPath = _resultsPath,
         ControlHost = _options.Watch ? _controlHost : null,
+        VersionSelection = selection.Normalize(),
+        IncludePrerelease = _options.Prerelease,
         Title = parsed.Title,
         WasdkVersion = plan.Version,
         WinUiToken = winui?.LocalNupkgPath ?? winui?.NuGetVersion,
         Sdk = plan.Sdk,
+        SdkWinUiToken = sdkWinui?.LocalNupkgPath ?? sdkWinui?.NuGetVersion,
         Pair = _running == plan ? _runningPair : null,
         Dpi = plan.Dpi,
         Theme = parsed.Theme,
@@ -574,53 +768,17 @@ internal sealed partial class ReproSession : IDisposable
     {
         string sdk = SdkSelection.Normalize(token);
         string resolved = await SdkSelection.ResolveAsync(sdk, GetVersionsAsync, ct).ConfigureAwait(false);
-        if (resolved != sdk) Log.Detail("API/SDK " + sdk + " resolved to " + resolved);
+        if (resolved != sdk) Log.Detail("WinAppSDK " + sdk + " resolved to " + resolved);
         return resolved;
     }
 
-    /// <summary>
-    /// Turns a version token into a real version. A fully written version is used as-is so
-    /// a pinned repro file works with no network at all; anything shorter (or missing) needs
-    /// the list from NuGet.
-    ///
-    /// Returns null when a WinUI package was given and no Windows App SDK version was asked
-    /// for. That package's own dependencies then decide the whole stack, which is what you
-    /// want for a nupkg out of the WinUI repo's 'build.cmd /version'.
-    /// </summary>
-    private async Task<string?> ResolveVersionAsync(string? headerToken, WinUiOverride? winui)
+    private async Task<string> ResolveVersionAsync(string? requested, CancellationToken ct)
     {
-        string? token = (_useRuntimeHeaders ? null : _options.Wasdk) ?? headerToken;
-
-        if (token is not { Length: > 0 } && winui is not null)
-        {
-            return null;
-        }
-
-        if (token is { Length: > 0 } && token.Count(c => c == '.') >= 2)
-        {
-            return token;
-        }
-
-        IReadOnlyList<string>? versions = await TryListVersionsAsync().ConfigureAwait(false);
-
-        if (versions is null || versions.Count == 0)
-        {
-            if (token is { Length: > 0 })
-            {
-                Log.Warn("Could not reach NuGet, so using '" + token + "' as written.");
-                return token;
-            }
-
-            throw new InvalidOperationException(
-                "No Windows App SDK version given and NuGet could not be reached. "
-                + "Add a '// wasdk: <version>' header or pass --wasdk.");
-        }
-
-        if (token is not { Length: > 0 })
-        {
-            Log.Detail("No version asked for, using the newest: " + versions[0]);
-            return versions[0];
-        }
+        string token = RuntimeSelection.NormalizeWinAppRuntime(requested);
+        if (token is "match" or "from-winui" || token.Count(c => c == '.') >= 2) return token;
+        IReadOnlyList<string> versions = await GetVersionsAsync().WaitAsync(ct).ConfigureAwait(false);
+        if (token == "latest")
+            return versions.FirstOrDefault() ?? throw new InvalidOperationException("No WinAppRuntime versions are available.");
 
         string resolved = VersionResolver.Resolve(token, versions);
         if (!string.Equals(resolved, token, StringComparison.OrdinalIgnoreCase)
@@ -646,13 +804,14 @@ internal sealed partial class ReproSession : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<string>?> TryListVersionsAsync()
+    private async Task<IReadOnlyList<string>?> TryListVersionsAsync(CancellationToken ct = default)
     {
+        if (ct == default) ct = _ct;
         try
         {
-            return await GetVersionsAsync().ConfigureAwait(false);
+            return await GetVersionsAsync().WaitAsync(ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -666,16 +825,27 @@ internal sealed partial class ReproSession : IDisposable
     /// Turns a <c>// winui:</c> token into an override. A <c>.nupkg</c> path is resolved
     /// relative to the repro file, so a repro can sit next to the private build it tests.
     /// </summary>
-    private WinUiOverride? ResolveWinUi(string? headerToken)
+    private async Task<WinUiOverride?> ResolveWinUiTokenAsync(string? token, CancellationToken ct)
     {
-        string? token = (_useRuntimeHeaders ? null : _options.WinUi) ?? headerToken;
-        if (token is not { Length: > 0 } || token.Equals("default", StringComparison.OrdinalIgnoreCase))
+        if (token is not { Length: > 0 } || token.Equals("default", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("match", StringComparison.OrdinalIgnoreCase) || token.Equals("runtime", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
         if (!token.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase))
         {
+            if (token.Count(c => c == '.') < 2)
+            {
+                Task<IReadOnlyList<string>> versions;
+                lock (_versionsLock)
+                {
+                    if (_winUiVersionsTask is null || _winUiVersionsTask.IsFaulted || _winUiVersionsTask.IsCanceled)
+                        _winUiVersionsTask = _provisioner.ListWinUiVersionsAsync(_options.Prerelease, _ct);
+                    versions = _winUiVersionsTask;
+                }
+                token = VersionResolver.Resolve(token, await versions.WaitAsync(ct).ConfigureAwait(false));
+            }
             return WinUiOverride.ForVersion(token);
         }
 
@@ -692,10 +862,10 @@ internal sealed partial class ReproSession : IDisposable
     }
 
     /// <summary>
-    /// Works out which drop folder to use, in order: <c>--payload</c>, then the file's
+    /// Works out which DLL or drop folder to use, in order: <c>--payload</c>, then the file's
     /// <c>// payload:</c> header, then a <c>payload\</c> folder next to the exe.
     /// <para>
-    /// An explicitly named folder that is missing is an error - it almost always means a
+    /// An explicitly named DLL or folder that is missing is an error - it almost always means a
     /// typo, and silently running stock bits while you believe you are testing a private
     /// build is the worst possible failure. The default folder is allowed to be missing.
     /// </para>
@@ -717,12 +887,17 @@ internal sealed partial class ReproSession : IDisposable
             ? token
             : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(_filePath)!, token));
 
-        if (!Directory.Exists(path))
+        if (Directory.Exists(path))
         {
-            throw new DirectoryNotFoundException("Payload folder not found: " + path);
+            return RunnerPayload.FromDirectory(path);
         }
 
-        return RunnerPayload.FromDirectory(path);
+        if (File.Exists(path) || Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunnerPayload.FromFile(path);
+        }
+
+        throw new DirectoryNotFoundException("Payload path not found (expected a directory or .dll file): " + path);
     }
 
     private void StartWatching()
@@ -740,51 +915,10 @@ internal sealed partial class ReproSession : IDisposable
         _watcher.Created += (_, _) => Schedule();
         _watcher.Renamed += (_, _) => Schedule();
         _watcher.EnableRaisingEvents = true;
-
-        WatchPayloadFolder();
-    }
-
-    /// <summary>
-    /// Watches the drop folder too, so rebuilding a runtime DLL and copying it in
-    /// relaunches the repro without touching the .cs file.
-    /// </summary>
-    private void WatchPayloadFolder()
-    {
-        string? explicitDir = _options.Payload;
-        if (explicitDir is { Length: > 0 } && explicitDir.Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        string dir = explicitDir is { Length: > 0 }
-            ? Path.GetFullPath(explicitDir)
-            : _layout.DefaultPayloadDir;
-
-        if (!Directory.Exists(dir))
-        {
-            return;
-        }
-
-        _payloadWatcher = new FileSystemWatcher(dir)
-        {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-        };
-
-        _payloadWatcher.Changed += (_, _) => SchedulePayload();
-        _payloadWatcher.Created += (_, _) => SchedulePayload();
-        _payloadWatcher.Deleted += (_, _) => SchedulePayload();
-        _payloadWatcher.Renamed += (_, _) => SchedulePayload();
-        _payloadWatcher.EnableRaisingEvents = true;
-
-        Log.Detail("watching " + dir);
     }
 
     /// <summary>Restarts the debounce, so a burst of events becomes one reload.</summary>
     private void Schedule() => _debounce?.Change(SaveDebounce, Timeout.InfiniteTimeSpan);
-
-    /// <summary>As <see cref="Schedule"/>, but waits long enough for a big file copy to finish.</summary>
-    private void SchedulePayload() => _debounce?.Change(PayloadDebounce, Timeout.InfiniteTimeSpan);
 
     private async Task ReloadAsync()
     {
@@ -831,8 +965,8 @@ internal sealed partial class ReproSession : IDisposable
         Log.Blank();
         Log.Detail("Save the file to refresh the preview. No project rebuild needed.");
         Log.Detail(_canReadKeys
-            ? "Press V for WASDK versions. Ctrl+C to stop."
-            : "Use --list to see available WASDK versions. Ctrl+C to stop.");
+            ? "Press V for WinAppRuntime versions. Ctrl+C to stop."
+            : "Use --list to see available WinAppRuntime versions. Ctrl+C to stop.");
         PrintEditPath();
     }
 
@@ -870,7 +1004,7 @@ internal sealed partial class ReproSession : IDisposable
         string? error = null;
         try
         {
-            Log.Detail("Looking up WASDK versions...");
+            Log.Detail("Looking up WinAppRuntime versions...");
             versions = await GetVersionsAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -892,7 +1026,8 @@ internal sealed partial class ReproSession : IDisposable
                 {
                     try
                     {
-                        WasdkVersionList.Print(versions, _layout.CacheRoot, _options.Prerelease, _running?.Version);
+                        WasdkVersionList.Print(versions, _layout.CacheRoot, _options.Prerelease,
+                            _runningPair?.NativeWinAppRuntimeVersion ?? _running?.Version);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -902,12 +1037,12 @@ internal sealed partial class ReproSession : IDisposable
 
                 if (error is not null)
                 {
-                    Log.Error("Could not list WASDK versions: " + error);
+                    Log.Error("Could not list WinAppRuntime versions: " + error);
                 }
 
                 if (!_useRuntimeHeaders && _options.Wasdk is { Length: > 0 })
                 {
-                    Log.Detail("--wasdk overrides the file header; omit it to switch versions by editing.");
+                    Log.Detail("--winapp-runtime (--wasdk) overrides the file header; omit it to switch versions by editing.");
                 }
 
                 PrintWatchGuidance();
@@ -982,6 +1117,9 @@ internal sealed partial class ReproSession : IDisposable
                             Log.Detail("Expected result: " + _host.ResultPath);
                             Log.Detail("Stopping the unresponsive Runner. Save the repro to retry.");
                             _host.Stop();
+                            FinishRetiredReports();
+                            CompleteReport(_requestId, null, false, "timedOut",
+                                $"The Runner did not complete within {_options.TimeoutSeconds} seconds.");
                             _running = null;
                         }
                     }
@@ -990,6 +1128,10 @@ internal sealed partial class ReproSession : IDisposable
                     {
                         Log.Event("the runner exited on its own");
                         ReportRunnerLog();
+                        FinishRetiredReports();
+                        if (_requestId != _reportedResult)
+                            CompleteReport(_requestId, null, false, "crashed",
+                                "The Runner exited before completing the request.");
                         Log.Detail("Save the file to launch it again.");
                         _running = null;
                         PrintWatchGuidance();

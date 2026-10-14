@@ -30,7 +30,7 @@ tools\smoke.ps1                 end-to-end workflow checks
 | Starting/stopping a Runner, package identity | `src\ReproStudio.Shared\RunnerHost.cs`, `PackagedRunnerLauncher.cs` |
 | C# imports, diagnostics, generated Win32 bindings | `src\ReproStudio.Runner\Services\RoslynCompiler.cs`, `Win32Generator.cs` |
 | Preview, errors, log panel | `src\ReproStudio.Runner\MainWindow.cs`, `Services\RenderEngine.cs` |
-| Pin, Code and runtime dialog | `MainWindow.Toolbar.cs`, `RuntimeDialog.cs` in Runner; `ReproSession.Controls.cs` in Cli |
+| Pin, Code and Versions window | `MainWindow.Toolbar.cs`, `RuntimeWindow.cs` in Runner; `ReproSession.Controls.cs` in Cli |
 | Runtime source edits and control IPC | `RuntimeHeaderEdit.cs`, `RunnerControl.cs` in Shared |
 | SDK/API payload, compatibility and pair cache | `SdkPackageGraph.cs`, `SdkPayload.cs`, `ManagedCompatibility.cs`, `RunnerPairManifest.cs` in Shared |
 | Cloaking and screenshot capture | `src\ReproStudio.Runner\Services\ScreenshotCapture.cs`, `WgcFrameSource.cs`, `WindowCaptureInterop.cs` |
@@ -136,9 +136,66 @@ base application + selected managed SDK/API + selected native runtime
                                       + optional private payload
 ```
 
-The SDK/API selection normally matches the runtime source. An explicit `sdk`
-version chooses a Windows App SDK managed surface independently. `sdk: base`
-is the explicit compatibility mode that retains the bundled managed API surface.
+**Build against** consists of WinAppSDK plus an optional WinUI SDK override.
+**Run against** consists of WinAppRuntime plus an optional WinUI Runtime override.
+The default `winappsdk: latest` selects the latest stable managed SDK.
+WinUI SDK comes from that SDK unless overridden. Both runtimes default to
+`match`: WinAppRuntime uses the SDK's metapackage version, and WinUI Runtime
+uses its WinUI component, including a local WinUI SDK override.
+`winui-runtime: runtime` instead uses the selected native graph's WinUI component.
+The advanced `winappsdk: match` follows the native graph, including its WinUI
+selection. An explicit WinAppSDK version chooses a separate managed graph.
+An explicit WinUI SDK package replaces that graph's WinUI root. WinUI Runtime
+`match` follows the same package; independent native choices stay unchanged.
+`winappsdk: base` retains the bundled managed surface and cannot take a
+WinUI SDK override. Legacy `sdk`, `wasdk`, and `winui` headers remain accepted.
+
+`winappsdk: from-winui` instead starts the managed graph at the required
+`winui-sdk` package and follows its declared dependencies. It never anchors that
+graph to latest or the bundled SDK. With both runtimes matching, the same graph
+supplies the native files, including the actual local package when one was
+selected. Component-only graphs remain valid without a metapackage; reporting
+leaves the numeric WinAppSDK identity unknown rather than inventing one.
+An independent WinAppRuntime still selects its own graph.
+`winapp-runtime: from-winui` starts a separate native graph at the explicit
+`winui-runtime` package and follows its declared dependencies. It works with
+component-only graphs and full local packages, but rejects shape-only archives
+without dependency metadata. Dependency-driven SDK and native roots both enforce
+the full NuGet constraint closure rather than overriding conflicting root ranges.
+
+The modeless Versions window presents a flat Build with form with one package
+and version choice. Use a different runtime reveals a separate Run with form.
+There is no second copy of the build editor inside an advanced section.
+WinUI choices set
+`from-winui` for the companion and do not expose an arbitrary companion version.
+Matching runtimes remain the default; independent runtime selection uses either
+a complete WinAppRuntime release or a dependency-led WinUI Runtime graph.
+Imported mixed expert choices remain unchanged and appear as custom summaries.
+The window sends the same `SdkRuntimeSelection` contract as the CLI and formats all four version
+arguments, including explicit defaults and literal PowerShell package paths.
+Requested policies stay separate from resolved package identities; the
+suggestions-only prerelease filter does not change host resolution policy.
+The host obtains publication timestamps through NuGet's metadata resource in
+batches per package family and source. Control responses retain the legacy
+version strings and add optional dated identities. The picker annotates concrete
+versions with localized month/year and latest-stable status without putting
+display labels into CLI arguments or source headers. Missing publication dates
+and NuGet's unlisted-date sentinel do not become invented dates. The Microsoft
+public package proxy reports ingestion timestamps, so the host replaces those
+with original NuGet.org publication metadata through NuGet's v2 metadata resource.
+That supplemental lookup does not change configured version sources, downloads,
+or dependency resolution. Missing original dates, future timestamps, and local
+file timestamps are omitted. A failed supplemental lookup leaves version
+suggestions available without dates and reports a warning through control IPC.
+
+The Runner keeps one owned Versions window per preview. Opening it again
+preserves the draft, and closing the preview closes the picker. New render
+requests mark the existing draft stale instead of changing its baseline.
+Explicit reload replaces that baseline, with confirmation before discarding
+edits. The host still validates the request and source during Save and restart.
+Restarting the Runner closes both windows; the picker does not persist across
+processes. Headless launches keep the picker's HWND cloaked and nonactivating
+as well as the main HWND.
 
 Provisioning resolves the selected package graphs, chooses compatible managed
 assets for the target framework/RID, and prepares dependency metadata as well as
@@ -151,7 +208,7 @@ minimum requirement. They must not be blindly downgraded: the Runner binary has
 its own requirements too. Conversely, old SDK-owned assemblies must not silently
 remain when the selected SDK has replaced or removed them.
 
-Cache identity includes both choices, their resolved assets, the base/support
+Cache identity includes all four choices, local package contents, resolved assets, the base/support
 identity and architecture. The old native-only folder or a matching version label
 is not evidence that a managed SDK payload is correct.
 
@@ -225,7 +282,7 @@ Everything lives under `%LOCALAPPDATA%\winui-repro-app\`, or wherever
 | `nupkgs\`      | Downloaded + extracted WASDK NuGet packages. |
 | `versions\`    | Prepared SDK/API and runtime combinations. |
 | `local-winui\` | Extracted local WinUI `.nupkg` overrides. |
-| `runner-preferences.json` | Version-independent Pin preference, not deleted by `--clear-cache`. |
+| `runner-preferences.json` | Version-independent Pin and editor preferences, not deleted by `--clear-cache`. |
 
 A provisioned folder's identity describes its SDK/runtime inputs and payload,
 not just one WASDK version string. Private-payload and stock configurations stay
@@ -235,6 +292,14 @@ with an unrelated API set.
 `--clear-cache` wipes `versions\` and `local-winui\`, keeping `nupkgs\` so
 re-provisioning is fast. Handy after you rebuild the base, or if a version folder
 ever gets wedged.
+
+Pin and editor saves read, merge, and atomically replace the preference file under
+one cross-process lease. Independent updates do not overwrite each other.
+Old preference files without an editor choice default to stable VS Code.
+The Open action rereads the choice and launches the editor directly with literal
+arguments, without a shell. VS Code uses `--new-window`, `--`, and the original
+source path. Custom editors use one argument per Settings line and exactly one
+standalone `{file}` placeholder. Malformed preferences are reported, not replaced.
 
 ## Packaged mode
 
@@ -298,6 +363,31 @@ interactive/probe mode, execution and phase failures, probe completion, and
 optional PNG details. The CLI ignores results for older requests so a stale
 completion, PNG, or error cannot satisfy a newer run.
 
+Structured probe reporting is a separate incremental journal. `ReproApi.Log`
+passes reserved `@result` JSON to `ProbeReportSession` before delivering the text
+to the UI or best-effort crash log. An `AsyncLocal` scope carries the originating
+request through `Setup`, awaited `ProbeAsync`, and child tasks. Cancellation and
+sealing reject late records; they never acquire the newer request's identity.
+Counts and reporting errors are part of terminal `RunnerResult` schema 3 even
+when no journal was requested. False checks collect without throwing; invalid
+records and IO failures throw and remain execution failures even if caught.
+
+With `--results`, the host creates a new JSONL file and assigns the request GUID
+before recording `start` and publishing the IPC request. The absolute
+`Snippet.ResultsPath` is host metadata, not a source header. The Runner records
+actual loaded-module versions and writes each observation synchronously, with
+an explicit disk flush. Shared excludes concurrent writers and retries only
+transient sharing conflicts. An interrupted trailing line is repaired explicitly;
+completed records are preserved. The shared `runner.log` is never parsed as
+authoritative result data.
+
+The host writes correlated `complete` records for terminal IPC results and
+observed crashes/timeouts/shutdowns. Superseded requests are finalized once the
+old execution has retired or its process has stopped. Missing IPC completion
+always sets `completed: false` and `executionSucceeded: false`, regardless of
+earlier passing checks. A journal consumer must also treat a missing complete
+event as failure, since killing the host prevents its final write.
+
 `--headless` and the absolute `--screenshot` path travel as launch arguments in
 both packaged and unpackaged modes, not as repro headers. The CLI supplies a
 default image path in its own working directory for headless runs. It reports
@@ -323,7 +413,7 @@ provisioner's WASDK/WinUI methods and repro-local NuGet configuration.
 
 Runtime apply shares the reload/health semaphore. The host preflights the original
 source against the text attached to the current render request, so a save still
-waiting for debounce cannot be overwritten by a stale dialog. It provisions
+waiting for debounce cannot be overwritten by a stale picker. It provisions
 while the old Runner is usable, then compares the original
 bytes under an exclusive handle before writing just the runtime headers. Concurrent
 editor changes produce a retry error, never a blind overwrite. Only after commit
@@ -392,25 +482,27 @@ request list retain their own filenames and coordinates.
 one static `Setup` method. The canonical signature is:
 
 ```csharp
-static void Setup(ReproContext context) { ... }
+static void Setup(FrameworkElement root, Window window) { ... }
 ```
 
-It runs on the XAML thread before the repro root is attached. The context carries
-the root, Window, DispatcherQueue, and request ID. Existing parameter-by-type
-signatures remain supported:
+It runs on the XAML thread before the repro root is attached. Parameters receive
+the parsed root or host Window by type. Shorter signatures also work:
 
 ```csharp
 static void Setup(FrameworkElement root)             { ... }
 static void Setup(Window window)                     { ... }
-static void Setup(FrameworkElement root, Window win) { ... }
+static void Setup()                                  { ... }
 ```
 
 `root` is the parsed XAML tree, so setup can find elements and hook up events.
+The root and Window expose `DispatcherQueue` directly. Unsupported Setup
+parameter types produce a contract error instead of receiving null.
 
 **4. Attach and optionally run a probe.** The exact, reserved probe signature is:
 
 ```csharp
-static Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+static Task ProbeAsync(
+    FrameworkElement root, Window window, CancellationToken cancellationToken)
 ```
 
 Any method named `ProbeAsync` with another signature is a contract error. The

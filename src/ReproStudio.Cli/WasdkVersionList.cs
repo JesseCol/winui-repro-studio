@@ -18,15 +18,16 @@ internal static class WasdkVersionList
         string provisionedRoot = Path.Combine(cacheRoot, "versions");
         HashSet<string> provisioned = Directory.Exists(provisionedRoot)
             ? Directory.GetDirectories(provisionedRoot)
-                .Select(d => RunnerPairManifest.Read(d)?.Pair.NativeWasdkVersion)
+                .Select(d => RunnerPairManifest.Read(d)?.Pair)
+                .Select(pair => pair?.NativeWinAppRuntimeVersion ?? pair?.NativeWasdkVersion)
                 .OfType<string>()
                 .ToHashSet(StringComparer.OrdinalIgnoreCase)
             : [];
 
-        Log.Step("windows app sdk" + (includePrerelease ? " (including prerelease)" : string.Empty));
+        Log.Step("WinAppRuntime versions" + (includePrerelease ? " (including prerelease)" : string.Empty));
         if (versions.Count == 0)
         {
-            Log.Warn("No WASDK versions were returned by the configured NuGet feeds.");
+            Log.Warn("No WinAppRuntime versions were returned by the configured NuGet feeds.");
             return;
         }
 
@@ -39,7 +40,7 @@ internal static class WasdkVersionList
         }
 
         Log.Blank();
-        Log.Detail(versions.Count + " versions. Set '// wasdk: 2.2' in your repro for the newest 2.2, "
+        Log.Detail(versions.Count + " versions. Set '// winapp-runtime: 2.2' in your repro for the newest 2.2, "
             + "or copy an exact version from this list.");
     }
 }

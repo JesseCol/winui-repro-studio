@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <data name="VersionsTitle" xml:space="preserve"><value>Versions</value></data>
+  <data name="VersionsDialogName" xml:space="preserve"><value>Versions: build SDKs and run runtimes</value></data>
+  <data name="VersionsSave" xml:space="preserve"><value>Save and restart</value></data>
+  <data name="VersionsCancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="VersionsClose" xml:space="preserve"><value>Close</value></data>
+  <data name="VersionsReload" xml:space="preserve"><value>Reload choices</value></data>
+  <data name="VersionsReactivateHint" xml:space="preserve"><value>Show the existing Versions window. Its draft is preserved; reloading choices is a separate action.</value></data>
+  <data name="VersionsStaleTitle" xml:space="preserve"><value>The preview request changed</value></data>
+  <data name="VersionsStaleDescription" xml:space="preserve"><value>Your draft is unchanged, but it belongs to an older request. Save is disabled. Reload choices to use the newest request and its version policies.</value></data>
+  <data name="VersionsDiscardTitle" xml:space="preserve"><value>Discard unsaved version choices?</value></data>
+  <data name="VersionsDiscardClose" xml:space="preserve"><value>Closing Versions discards your draft. Closing does not save repro headers or restart Runner.</value></data>
+  <data name="VersionsDiscardReload" xml:space="preserve"><value>Reloading replaces your draft with the newest request's choices. Nothing is saved to the repro.</value></data>
+  <data name="VersionsDiscard" xml:space="preserve"><value>Discard draft</value></data>
+  <data name="VersionsDiscardAndClose" xml:space="preserve"><value>Discard and close</value></data>
+  <data name="VersionsDiscardAndReload" xml:space="preserve"><value>Discard and reload choices</value></data>
+  <data name="VersionsKeepDraft" xml:space="preserve"><value>Keep editing</value></data>
+  <data name="VersionsHostStatusName" xml:space="preserve"><value>Watching host availability</value></data>
+  <data name="VersionsHostUnavailable" xml:space="preserve"><value>The watching host is unavailable. Saving, reloading choices, and loading suggestions are disabled. You can keep or copy your draft, or close Versions. Run the repro again to change versions.</value></data>
+  <data name="VersionsApplyStale" xml:space="preserve"><value>The version operation was canceled because the preview request changed. Reload choices before saving again. Check the host for any operation already committed.</value></data>
+  <data name="VersionsSourceUnavailable" xml:space="preserve"><value>Original source path unavailable</value></data>
+  <data name="VersionsSnapshotDetails" xml:space="preserve"><value>Draft request: {0}
+Draft submitted source hash: {1}
+Draft source: {2}
+Current request: {3}
+Current submitted source hash: {4}
+Current source: {5}</value><comment>Hashes identify submitted render source, not current file bytes. {0}/{3}: request IDs; {1}/{4}: hashes; {2}/{5}: source paths.</comment></data>
+  <data name="VersionsNativeIdentityUnavailable" xml:space="preserve"><value>The host did not report a loaded native runtime identity. Requested policy: {0}</value></data>
+  <data name="VersionsOverlappedRequired" xml:space="preserve"><value>Versions requires a normal resizable window.</value></data>
+  <data name="VersionsWorkAreaError" xml:space="preserve"><value>Could not determine a valid screen work area for Versions.</value></data>
+  <data name="VersionsOwnerBoundsError" xml:space="preserve"><value>Could not read the preview window bounds.</value></data>
+  <data name="VersionsDpiError" xml:space="preserve"><value>Could not read the preview window's DPI.</value></data>
+  <data name="VersionsThemeResourceError" xml:space="preserve"><value>The selected runtime does not provide the required theme color: {0}</value><comment>{0}: framework resource key.</comment></data>
+  <data name="VersionsOwnerRequired" xml:space="preserve"><value>An owned Versions window requires a different, nonzero owner HWND.</value></data>
+  <data name="VersionsOwnerSetError" xml:space="preserve"><value>Cannot set the Versions window owner.</value></data>
+  <data name="VersionsOwnerNotApplied" xml:space="preserve"><value>Windows did not apply the Versions window owner.</value></data>
+  <data name="VersionsHeadlessStyleMissing" xml:space="preserve"><value>The headless Runner HWND is missing WS_EX_NOACTIVATE.</value></data>
+  <data name="VersionsChooseBy" xml:space="preserve"><value>Choose by</value></data>
+  <data name="VersionsBuildFamily" xml:space="preserve"><value>Build package family</value></data>
+  <data name="VersionsRuntimeFamily" xml:space="preserve"><value>Runtime package family</value></data>
+  <data name="VersionsBuildWith" xml:space="preserve"><value>Build with</value></data>
+  <data name="VersionsRunWith" xml:space="preserve"><value>Run with</value></data>
+  <data name="VersionsPackage" xml:space="preserve"><value>Package</value></data>
+  <data name="VersionsVersion" xml:space="preserve"><value>Version</value></data>
+  <data name="VersionsBuildPackageName" xml:space="preserve"><value>Build package</value></data>
+  <data name="VersionsRunPackageName" xml:space="preserve"><value>Runtime package</value></data>
+  <data name="VersionsVersionName" xml:space="preserve"><value>{0} version</value><comment>{0}: package family, qualified by SDK or Runtime.</comment></data>
+  <data name="VersionsCustomPackage" xml:space="preserve"><value>Custom imported</value></data>
+  <data name="VersionsDifferentRuntime" xml:space="preserve"><value>Use a different runtime</value></data>
+  <data name="VersionsDetails" xml:space="preserve"><value>Details</value></data>
+  <data name="VersionsDependencyHintName" xml:space="preserve"><value>Package dependencies</value></data>
+  <data name="VersionsBuildWinAppHint" xml:space="preserve"><value>Includes WinUI.</value></data>
+  <data name="VersionsBuildWinUiHint" xml:space="preserve"><value>WinAppSDK follows this package's NuGet dependencies.</value></data>
+  <data name="VersionsRunWinAppHint" xml:space="preserve"><value>Includes the matching WinUI runtime.</value></data>
+  <data name="VersionsRunWinUiHint" xml:space="preserve"><value>WinAppRuntime follows this package's NuGet dependencies.</value></data>
+  <data name="VersionsImportedBuildName" xml:space="preserve"><value>Imported custom build selection</value></data>
+  <data name="VersionsImportedRuntimeName" xml:space="preserve"><value>Imported custom runtime selection</value></data>
+  <data name="VersionsImportedBuild" xml:space="preserve"><value>Imported build choices (read-only)
+{0}
+Choose a package above to replace these choices.</value><comment>{0}: both requested build fields, including their policies. Replacement requires confirmation.</comment></data>
+  <data name="VersionsImportedRuntime" xml:space="preserve"><value>Imported runtime choices (read-only)
+{0}
+Choose a package above, or turn off the different runtime, to replace these choices.</value><comment>{0}: both requested runtime fields, including their policies. Replacement requires confirmation.</comment></data>
+  <data name="VersionsWinAppSdk" xml:space="preserve"><value>WinAppSDK</value></data>
+  <data name="VersionsWinUi" xml:space="preserve"><value>WinUI</value></data>
+  <data name="VersionsWinUiSdk" xml:space="preserve"><value>WinUI SDK</value></data>
+  <data name="VersionsWinAppRuntime" xml:space="preserve"><value>WinAppRuntime</value></data>
+  <data name="VersionsWinUiRuntime" xml:space="preserve"><value>WinUI Runtime</value></data>
+  <data name="VersionsCustomize" xml:space="preserve"><value>Advanced: build and runtime choices</value></data>
+  <data name="VersionsBuildAgainst" xml:space="preserve"><value>Build against</value></data>
+  <data name="VersionsRunAgainst" xml:space="preserve"><value>Run against</value></data>
+  <data name="VersionsSameAsBuild" xml:space="preserve"><value>Same as build</value></data>
+  <data name="VersionsIndependent" xml:space="preserve"><value>Choose runtimes independently</value></data>
+  <data name="VersionsRuntimePolicyName" xml:space="preserve"><value>Runtime relationship to build SDKs</value></data>
+  <data name="VersionsLatestStable" xml:space="preserve"><value>Latest stable</value></data>
+  <data name="VersionsLatestPrerelease" xml:space="preserve"><value>Latest including prereleases</value></data>
+  <data name="VersionsPublicationDateFormat" xml:space="preserve"><value>MMMM yyyy</value><comment>DateTime month/year format pattern; publication dates are UTC. Month names use the current culture.</comment></data>
+  <data name="VersionsDatedVersion" xml:space="preserve"><value>{0} ({1})</value><comment>{0}: literal package version; {1}: localized publication month and year. Display only.</comment></data>
+  <data name="VersionsLatestStableVersion" xml:space="preserve"><value>{0} (latest stable)</value><comment>{0}: concrete maximum stable package version. Display only.</comment></data>
+  <data name="VersionsLatestStableDatedVersion" xml:space="preserve"><value>{0} (latest stable; {1})</value><comment>{0}: concrete maximum stable package version; {1}: localized publication month and year. Display only.</comment></data>
+  <data name="VersionsLatestStatusName" xml:space="preserve"><value>Saved latest resolution policy</value></data>
+  <data name="VersionsLatestUnresolvedPlaceholder" xml:space="preserve"><value>Version suggestion unavailable</value></data>
+  <data name="VersionsLatestLoading" xml:space="preserve"><value>Loading a version suggestion; your latest policy is unchanged.</value></data>
+  <data name="VersionsLatestUnresolved" xml:space="preserve"><value>Latest is unresolved here. Keep the policy or enter a version.</value></data>
+  <data name="VersionsLatestStablePolicyRetained" xml:space="preserve"><value>Follows latest stable until you choose a version.</value></data>
+  <data name="VersionsLatestPrereleasePolicyRetained" xml:space="preserve"><value>Follows latest, including prereleases, until you choose a version.</value></data>
+  <data name="VersionsIncludedSdk" xml:space="preserve"><value>Included with WinAppSDK</value></data>
+  <data name="VersionsMatchWinAppSdk" xml:space="preserve"><value>Match WinAppSDK</value></data>
+  <data name="VersionsMatchWinUiSdk" xml:space="preserve"><value>Match WinUI SDK</value></data>
+  <data name="VersionsIncludedRuntime" xml:space="preserve"><value>Included with WinAppRuntime</value></data>
+  <data name="VersionsFromWinUi" xml:space="preserve"><value>Follow WinUI dependencies</value></data>
+  <data name="VersionsFollowRuntimes" xml:space="preserve"><value>Follow runtimes</value></data>
+  <data name="VersionsBase" xml:space="preserve"><value>Bundled SDK</value></data>
+  <data name="VersionsBundledWinUi" xml:space="preserve"><value>Bundled WinUI SDK</value></data>
+  <data name="VersionsLocalPackage" xml:space="preserve"><value>Local .nupkg</value></data>
+  <data name="VersionsNotSelected" xml:space="preserve"><value>Not selected</value></data>
+  <data name="VersionsBrowse" xml:space="preserve"><value>Browse...</value></data>
+  <data name="VersionsBrowseName" xml:space="preserve"><value>Browse for a local {0} .nupkg</value><comment>{0} is the SDK/runtime field label.</comment></data>
+  <data name="VersionsBrowseHelp" xml:space="preserve"><value>Choose a local .nupkg for {0} only.</value></data>
+  <data name="VersionsPathName" xml:space="preserve"><value>{0} full local package path</value></data>
+  <data name="VersionsValidationName" xml:space="preserve"><value>{0} validation</value></data>
+  <data name="VersionsVersionPlaceholder" xml:space="preserve"><value>Choose or enter a version</value></data>
+  <data name="VersionsPackagePlaceholder" xml:space="preserve"><value>Version or full .nupkg path</value></data>
+  <data name="VersionsEnterVersion" xml:space="preserve"><value>Choose an option or enter an exact or partial version.</value></data>
+  <data name="VersionsEnterPackage" xml:space="preserve"><value>Enter a version or a full .nupkg path, or use Browse.</value></data>
+  <data name="VersionsVersionEntryHelp" xml:space="preserve"><value>You can enter an exact or partial version even when suggestions are unavailable.</value></data>
+  <data name="VersionsPackageEntryHelp" xml:space="preserve"><value>Enter an exact or partial version or a full .nupkg path. Suggestions are optional.</value></data>
+  <data name="VersionsHelpWithEntry" xml:space="preserve"><value>{0}
+{1}</value></data>
+  <data name="VersionsSuggestionsPrerelease" xml:space="preserve"><value>Include prereleases in suggestions</value></data>
+  <data name="VersionsSuggestionsHelp" xml:space="preserve"><value>Filters suggestions only. It does not change the host's --prerelease resolution policy.</value><comment>Do not translate --prerelease.</comment></data>
+  <data name="VersionsSummaryName" xml:space="preserve"><value>Proposed SDK and runtime relationships</value></data>
+  <data name="VersionsSummaryWinAppSdk" xml:space="preserve"><value>WinUI is included with WinAppSDK. Both runtimes match the build SDKs.</value></data>
+  <data name="VersionsSummaryWinUi" xml:space="preserve"><value>WinAppSDK and both runtimes follow the WinUI package dependency graph. A component-only graph has no WinAppSDK metapackage version.</value></data>
+  <data name="VersionsSummaryCustom" xml:space="preserve"><value>Imported custom choices are preserved. Custom sides are read-only until you choose a family or Same as build and confirm.
+{0}
+{1}</value></data>
+  <data name="VersionsSummaryIndependent" xml:space="preserve"><value>Build and runtime package families are independent. Each selected package determines its companion dependencies.
+{0}
+{1}</value></data>
+  <data name="VersionsBuildSelection" xml:space="preserve"><value>WinAppSDK: {0}; WinUI SDK: {1}</value></data>
+  <data name="VersionsRuntimeSelection" xml:space="preserve"><value>WinAppRuntime: {0}; WinUI Runtime: {1}</value></data>
+  <data name="VersionsResolveOnSave" xml:space="preserve"><value>Proposed choices resolve when saved. Currently loaded versions have not changed.</value></data>
+  <data name="VersionsResolutionName" xml:space="preserve"><value>Proposed version resolution status</value></data>
+  <data name="VersionsLoaded" xml:space="preserve"><value>Currently loaded versions</value></data>
+  <data name="VersionsLoadedUnavailable" xml:space="preserve"><value>This host did not report resolved SDK and runtime identities. The pickers show requested choices, not loaded versions.</value></data>
+  <data name="VersionsLoadedDetails" xml:space="preserve"><value>Build against: {0}
+Run against: {1}
+These are the loaded versions, not a preview of edited choices.</value></data>
+  <data name="VersionsSaveExplanation" xml:space="preserve"><value>Save and restart updates the repro headers. The host prepares the versions and validates the source before saving. Startup version overrides are replaced only after a successful save.</value></data>
+  <data name="VersionsStatusName" xml:space="preserve"><value>Version operation status</value></data>
+  <data name="VersionsValidationStatusName" xml:space="preserve"><value>Version selection validation</value></data>
+  <data name="VersionsFeedStatusName" xml:space="preserve"><value>Published version suggestions status</value></data>
+  <data name="VersionsCheckFields" xml:space="preserve"><value>Check the version fields. You can enter versions without waiting for suggestions.</value></data>
+  <data name="VersionsMissingScrollViewer" xml:space="preserve"><value>The selected WinUI Runtime's dialog template has no content scroll viewer.</value></data>
+  <data name="VersionsFeedLoading" xml:space="preserve"><value>{0}: loading suggestions...</value></data>
+  <data name="VersionsFeedEmpty" xml:space="preserve"><value>No {0} suggestions found. Keep the current choice or enter a version.</value></data>
+  <data name="VersionsFeedDateWarning" xml:space="preserve"><value>{0} release dates: {1}</value><comment>{0}: package family; {1}: the host's metadata warning. Version suggestions remain usable.</comment></data>
+  <data name="VersionsFeedUnavailable" xml:space="preserve"><value>{0} suggestions unavailable. Keep the current choice or enter a version. WinUI fields also accept local .nupkg paths. {1}</value></data>
+  <data name="VersionsFeedCanceled" xml:space="preserve"><value>{0}: lookup canceled. Reload choices or change the suggestions filter to retry.</value></data>
+  <data name="VersionsBrowseError" xml:space="preserve"><value>Could not browse for a package. Enter its full .nupkg path instead. {0}</value></data>
+  <data name="VersionsPreparing" xml:space="preserve"><value>Preparing versions. This preview stays running until preparation and source validation succeed...</value></data>
+  <data name="VersionsRestartNotConfirmed" xml:space="preserve"><value>The host did not confirm a restart. Check the host, then retry Save and restart.</value></data>
+  <data name="VersionsRestarting" xml:space="preserve"><value>Headers saved. Restarting Runner...</value></data>
+  <data name="VersionsResetTitle" xml:space="preserve"><value>Reset these custom choices?</value></data>
+  <data name="VersionsResetDescription" xml:space="preserve"><value>This package family or runtime policy replaces the following choices. Nothing changes until you confirm.
+{0}</value></data>
+  <data name="VersionsSimplifyDescription" xml:space="preserve"><value>Simplify the selected side's imported custom choices? The other side is preserved. Nothing changes until you confirm.
+Current build: {0}
+Current runtimes: {1}</value></data>
+  <data name="VersionsResetField" xml:space="preserve"><value>{0}: {1} -&gt; {2}</value></data>
+  <data name="VersionsConfirmReset" xml:space="preserve"><value>Reset and use these choices</value></data>
+  <data name="VersionsKeepChoices" xml:space="preserve"><value>Keep current choices</value></data>
+  <data name="VersionsArguments" xml:space="preserve"><value>Command-line arguments</value></data>
+  <data name="VersionsArgumentsHelp" xml:space="preserve"><value>PowerShell arguments for the proposed choices. Append these to your ReproStudio command; they explicitly replace all four version settings.</value></data>
+  <data name="VersionsArgumentsName" xml:space="preserve"><value>Read-only PowerShell version arguments</value></data>
+  <data name="VersionsArgumentsIncomplete" xml:space="preserve"><value>Complete the version fields to get copyable arguments.</value></data>
+  <data name="VersionsCopy" xml:space="preserve"><value>Copy</value></data>
+  <data name="VersionsCopyName" xml:space="preserve"><value>Copy version arguments</value></data>
+  <data name="VersionsCopyStatusName" xml:space="preserve"><value>Copy version arguments status</value></data>
+  <data name="VersionsCopied" xml:space="preserve"><value>Version arguments copied.</value></data>
+  <data name="VersionsCopyError" xml:space="preserve"><value>Could not copy the arguments. Select the text and copy it manually. {0}</value></data>
+  <data name="VersionsHelpLatestStable" xml:space="preserve"><value>Latest selects the newest stable version when saved. Showing prerelease suggestions does not change this policy.</value></data>
+  <data name="VersionsHelpLatestPrerelease" xml:space="preserve"><value>The host was started with --prerelease, so Latest also considers prereleases when saved.</value></data>
+  <data name="VersionsHelpFromWinUi" xml:space="preserve"><value>Uses the WinUI SDK package and its NuGet dependency graph, including component-only graphs without a WinAppSDK metapackage. It does not substitute Latest or select a runtime first.</value></data>
+  <data name="VersionsHelpFollowRuntimes" xml:space="preserve"><value>Uses the APIs supplied by the selected native runtime stack.</value></data>
+  <data name="VersionsHelpBase" xml:space="preserve"><value>Uses the SDK bundled with ReproStudio. A WinUI SDK override is not supported.</value></data>
+  <data name="VersionsHelpWinUiSdk" xml:space="preserve"><value>This WinUI SDK package determines the build dependencies through NuGet. No separate WinAppSDK version is selected. Same as build uses the same package for the WinUI Runtime, including a local package.</value></data>
+  <data name="VersionsHelpMatchWinAppSdk" xml:space="preserve"><value>Uses native dependencies from the build SDK graph. The graph resolves when saved.</value></data>
+  <data name="VersionsHelpIndependentRuntime" xml:space="preserve"><value>Selects a WinAppRuntime independently of the build SDK. Included with WinAppRuntime uses its entire native stack.</value></data>
+  <data name="VersionsHelpMatchWinUiSdk" xml:space="preserve"><value>Uses the selected WinUI SDK package, or the WinUI included with the build SDK.</value></data>
+  <data name="VersionsHelpIncludedRuntime" xml:space="preserve"><value>Uses the WinUI component of the selected native runtime graph. Matching a component-only WinUI SDK dependency graph uses that graph directly.</value></data>
+  <data name="VersionsHelpIndependentWinUi" xml:space="preserve"><value>Uses this WinUI native package independently of the build SDK.</value></data>
+  <data name="VersionsHelpRuntimeFromWinUi" xml:space="preserve"><value>This WinUI Runtime package determines the native dependency graph through NuGet, independently of the build SDK. No separate WinAppRuntime version is selected.</value></data>
+  <data name="VersionsRuntimeDependencyHintName" xml:space="preserve"><value>WinUI Runtime dependency requirements</value></data>
+  <data name="VersionsRuntimeDependencyHint" xml:space="preserve"><value>WinUI Runtime determines the native dependency graph through NuGet. No separate WinAppRuntime version is selected.</value></data>
+</root>

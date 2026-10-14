@@ -27,6 +27,9 @@
     Fail if any successful screenshot uses RenderTargetBitmap or reports a capture
     warning. Use on a supported rendering desktop to catch WGC regressions rather
     than allowing the documented XAML-only fallback to satisfy the pixel checks.
+.PARAMETER CaseFilter
+    Run case names matching this regular expression. The fresh-build case always
+    runs to initialize the isolated app and runtime selection.
 .EXAMPLE
     .\tools\smoke.ps1 -Configuration Debug -SkipPackaging
 #>
@@ -41,7 +44,8 @@ param(
     [int] $ReloadCount = 6,
     [switch] $RequireWgc,
     [switch] $SkipPackaging,
-    [switch] $KeepArtifacts
+    [switch] $KeepArtifacts,
+    [string] $CaseFilter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -181,6 +185,9 @@ function Stop-OwnedProcesses {
 }
 
 function Run-Case([string] $Name, [scriptblock] $Body) {
+    if ($CaseFilter -and $Name -ne 'fresh root dotnet run' -and $Name -notmatch $CaseFilter) {
+        return $false
+    }
     Write-Host "RUN  $Name"
     $errorText = $null
     try { & $Body }
@@ -277,8 +284,8 @@ function Wait-Result($Run, [string] $PreviousId = '', [int] $Seconds = 300) {
 
 function Assert-Capture($Match, [string] $Png) {
     $result = $Match.Result
-    Assert ($Match.Request.sdk -eq 'match') 'Default SDK/API selection must match native runtime.'
-    Assert ($Match.Request.pair.sdk -eq 'match' -and
+    Assert ($Match.Request.sdk -eq $WasdkVersion) 'Stock SDK/API selection must use the selected SDK version.'
+    Assert ($Match.Request.pair.sdk -eq $WasdkVersion -and
         $Match.Request.pair.nativeWasdkVersion -eq $Match.Request.wasdkVersion) `
         'Request must carry the provisioned API/native pair, not only a runtime label.'
     Assert ($Match.Request.pair.runtimeIdentifier -eq ('win-' + $Platform.ToLowerInvariant())) `
@@ -344,7 +351,7 @@ function Write-Fixture([string] $Path, [string] $Color, [string] $Text, [switch]
     $setup = if ($Invalid) { 'SmokeMissingType value = null;' } else { 'Log("Smoke fixture loaded.");' }
     $source = @"
 // repro: Smoke fixture
-// wasdk: $WasdkVersion
+// winappsdk: $WasdkVersion
 // packaged: no
 class Repro
 {
@@ -363,46 +370,97 @@ class Repro
 
 function Write-ProbeFixture(
     [string] $Path,
-    [ValidateSet('Success', 'Failure', 'InvalidContract', 'Timeout')]
+    [ValidateSet('Success', 'Failure', 'InvalidContract', 'InvalidParameters', 'Timeout',
+        'CollectedFailure', 'MalformedResult', 'Crash', 'ObservationOnly')]
     [string] $Mode = 'Success') {
     $probe = switch ($Mode) {
         'Success' {
 @'
-    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    static async Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
     {
-        if (!context.Root.IsLoaded || context.Root.XamlRoot is null)
+        if (!root.IsLoaded || root.XamlRoot is null)
             throw new InvalidOperationException("Probe started before the root was ready.");
-        if (!context.DispatcherQueue.HasThreadAccess)
+        if (!window.DispatcherQueue.HasThreadAccess)
             throw new InvalidOperationException("Probe did not start on the UI thread.");
+        if (window.Title != "Probe fixture setup")
+            throw new InvalidOperationException("Probe received a different Window from Setup.");
         await Task.Delay(100, cancellationToken);
-        if (!context.DispatcherQueue.HasThreadAccess)
+        if (!window.DispatcherQueue.HasThreadAccess)
             throw new InvalidOperationException("Probe did not resume on the UI thread.");
-        ((Grid)context.Root).Background = new SolidColorBrush(
+        ((Grid)root).Background = new SolidColorBrush(
             Microsoft.UI.ColorHelper.FromArgb(255, 34, 102, 204));
+        Log("""@result {"case":"layout","step":"ready","passed":true,"observations":{"ready":true}}""");
         Log("Probe fixture completed.");
     }
 '@
         }
         'Failure' {
 @'
-    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    static async Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
     {
         await Task.Yield();
+        Log("""@result {"case":"before-failure","passed":true,"observations":{"recorded":true}}""");
         throw new InvalidOperationException("Expected probe failure.");
     }
 '@
         }
         'InvalidContract' {
 @'
-    static Task<bool> ProbeAsync(ReproContext context, CancellationToken cancellationToken) =>
+    static Task<bool> ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken) =>
         Task.FromResult(true);
+'@
+        }
+        'InvalidParameters' {
+@'
+    static Task ProbeAsync(FrameworkElement root, CancellationToken cancellationToken) =>
+        Task.CompletedTask;
 '@
         }
         'Timeout' {
 @'
-    static async Task ProbeAsync(ReproContext context, CancellationToken cancellationToken)
+    static async Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
     {
+        Log("""@result {"case":"before-timeout","passed":true,"observations":{"recorded":true}}""");
         await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken.None);
+    }
+'@
+        }
+        'CollectedFailure' {
+@'
+    static async Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
+    {
+        Log("""@result {"case":"collected","step":"first","passed":false,"details":"Expected collected failure."}""");
+        await Task.Yield();
+        await Task.Run(() => Log("""@result {"case":"collected","step":"later","passed":true,"observations":{"continued":true}}"""), cancellationToken);
+    }
+'@
+        }
+        'MalformedResult' {
+@'
+    static Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
+    {
+        try { Log("""@result {"case":"malformed","pass":true}"""); }
+        catch (FormatException) { Log("Caught malformed report; execution must still fail."); }
+        return Task.CompletedTask;
+    }
+'@
+        }
+        'Crash' {
+@'
+    static Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
+    {
+        Log("""@result {"case":"before-crash","passed":true,"observations":{"recorded":true}}""");
+        Environment.Exit(17);
+        return Task.CompletedTask;
+    }
+'@
+        }
+        'ObservationOnly' {
+@'
+    static Task ProbeAsync(FrameworkElement root, Window window, CancellationToken cancellationToken)
+    {
+        Log("""@result {"case":"geometry","observations":{"dimensions":[800,600],"state":{"visible":true}}}""");
+        return Task.CompletedTask;
     }
 '@
         }
@@ -410,7 +468,7 @@ function Write-ProbeFixture(
 
     $source = @"
 // repro: Probe fixture
-// wasdk: $WasdkVersion
+// winappsdk: $WasdkVersion
 // packaged: no
 class Repro
 {
@@ -422,12 +480,11 @@ class Repro
         </Grid>
         """;
 
-    static void Setup(ReproContext context)
+    static void Setup(FrameworkElement root, Window window)
     {
-        if (context.Root.IsLoaded)
+        if (root.IsLoaded)
             throw new InvalidOperationException("Setup ran after the root was attached.");
-        if (context.RequestId == Guid.Empty)
-            throw new InvalidOperationException("Setup received no request ID.");
+        window.Title = "Probe fixture setup";
     }
 
 $probe
@@ -442,6 +499,56 @@ function Assert-NoRunner {
     })
     Assert ($left.Count -eq 0) ("Headless one-shot leaked Runner PID(s): " +
         (($left | ForEach-Object { $_.ProcessId }) -join ', '))
+}
+
+function Read-ProbeReport([string] $Path) {
+    Assert (Test-Path -LiteralPath $Path) "Missing probe report: $Path"
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    $reader = New-Object IO.StreamReader($stream)
+    try { $text = $reader.ReadToEnd() }
+    finally { $reader.Dispose() }
+    $lastNewline = $text.LastIndexOf("`n", [StringComparison]::Ordinal)
+    if ($lastNewline -lt 0) { return @() }
+    # An active writer can still be writing its final line.
+    return @($text.Substring(0, $lastNewline).Split("`n") | ForEach-Object {
+        Assert (-not [string]::IsNullOrWhiteSpace($_)) 'JSONL contains an empty record.'
+        $_ | ConvertFrom-Json
+    })
+}
+
+function Wait-ProbeEvents([string] $Path, [scriptblock] $Ready, [int] $Seconds = 15) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (Test-Path -LiteralPath $Path) {
+            $events = @(Read-ProbeReport $Path)
+            if (& $Ready $events) { return $events }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
+    throw "Probe journal did not reach the expected state: $Path"
+}
+
+function Assert-ProbeReport([string] $Path, [string] $Status,
+    [int] $Checks, [int] $FailedChecks, [bool] $Completed = $true) {
+    $events = Read-ProbeReport $Path
+    $starts = @($events | Where-Object { $_.type -eq 'start' })
+    $ends = @($events | Where-Object { $_.type -eq 'complete' })
+    Assert ($starts.Count -eq 1 -and $ends.Count -eq 1) 'Expected one start and one terminal report.'
+    $end = $ends[0]
+    Assert ($end.requestId -eq $starts[0].requestId -and $end.status -eq $Status `
+        -and $end.completed -eq $Completed -and $end.executionSucceeded -eq ($Status -eq 'passed')) `
+        "Wrong report completion: $($end | ConvertTo-Json -Depth 20 -Compress)"
+    Assert ($end.summary.checkCount -eq $Checks -and $end.summary.failedCheckCount -eq $FailedChecks) `
+        'Report summary did not retain the recorded check counts.'
+    foreach ($record in $events) {
+        Assert ($record.requestId -eq $starts[0].requestId) 'A record lost its request correlation.'
+    }
+    $runtime = @($events | Where-Object { $_.type -eq 'runtime' })
+    Assert ($runtime.Count -eq 1 -and $runtime[0].osVersion -and $runtime[0].architecture `
+        -and $runtime[0].nativeVersions.'Microsoft.ui.xaml.dll') `
+        'Report is missing actual loaded WinUI, OS, or architecture metadata.'
+    return $events
 }
 
 function Run-OneShot([string] $Name, [string] $Exe, [string[]] $Extra = @(),
@@ -495,7 +602,7 @@ try {
         Assert ($WasdkVersion -match '^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$') `
             '-WasdkVersion must be an exact version, not a prefix such as 2.2.'
         $script:exe = Join-Path $appDirectory 'ReproStudio.exe'
-        $script:stock = @('--wasdk', $WasdkVersion, '--payload', 'none', '--unpackaged', '--headless')
+        $script:stock = @('--winappsdk', $WasdkVersion, '--payload', 'none', '--unpackaged', '--headless')
     }
 
     if ($built) {
@@ -554,11 +661,63 @@ try {
                 'Screenshot request did not complete the probe before capture.'
         }
 
+        $null = Run-Case 'direct Setup parameter variants' {
+            $variants = @(
+                @{ Name = 'root'; Parameters = 'FrameworkElement root';
+                   Body = 'if (root.IsLoaded) throw new InvalidOperationException("Setup root already loaded.");' },
+                @{ Name = 'window'; Parameters = 'Window window';
+                   Body = 'if (!window.DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("Setup Window not on UI thread.");' },
+                @{ Name = 'none'; Parameters = ''; Body = '' },
+                @{ Name = 'typed-reversed'; Parameters = 'Window window, Grid root';
+                   Body = 'if (root.IsLoaded || !window.DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("Setup inputs invalid.");' },
+                @{ Name = 'unsupported'; Parameters = 'string value'; Body = '' }
+            )
+            foreach ($variant in $variants) {
+                $fixture = Join-Path $workspace "setup $($variant.Name).cs"
+                Write-ProbeFixture $fixture
+                $source = [IO.File]::ReadAllText($fixture)
+                $setup = @"
+    static bool setupRan;
+    static void Setup($($variant.Parameters))
+    {
+        $($variant.Body)
+        setupRan = true;
+    }
+"@
+                $source = [regex]::Replace($source,
+                    '(?s)    static void Setup\(FrameworkElement root, Window window\)\r?\n    \{.*?\r?\n    \}',
+                    $setup)
+                $source = [regex]::Replace($source,
+                    'if \(window.Title != "Probe fixture setup"\)\r?\n\s*throw new InvalidOperationException\("Probe received a different Window from Setup."\);',
+                    'if (!setupRan) throw new InvalidOperationException("Setup did not run.");')
+                [IO.File]::WriteAllText($fixture, $source)
+                $run = Start-Logged "setup-$($variant.Name)" $exe @($fixture,
+                    '--wasdk', $WasdkVersion, '--payload', 'none', '--unpackaged', '--no-watch')
+                $invalid = $variant.Name -eq 'unsupported'
+                Wait-Exit $run -Expected ([int] $invalid)
+                $match = Get-Result $run
+                Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe') `
+                    "Setup variant $($variant.Name) did not publish a probe result."
+                if ($invalid) {
+                    Assert ($match.Result.failureKind -eq 'Contract') `
+                        'Unsupported Setup input was not a contract error.'
+                    Assert ((Read-Log $run) -match 'must accept the parsed XAML root or the Runner Window') `
+                        'Unsupported Setup input did not surface its diagnostic.'
+                }
+                else {
+                    Assert ($match.Result.executionSucceeded -and $match.Result.probeSucceeded) `
+                        "Direct Setup variant $($variant.Name) did not complete the probe."
+                }
+                Assert-NoRunner
+            }
+        }
+
         $null = Run-Case 'probe failure returns nonzero and stops Runner' {
             $fixture = Join-Path $workspace 'probe failure.cs'
             Write-ProbeFixture $fixture -Mode Failure
+            $report = Join-Path $workspace 'probe failure.jsonl'
             $run = Start-Logged 'probe-failure' $exe @($fixture, '--wasdk', $WasdkVersion,
-                '--payload', 'none', '--unpackaged', '--no-watch')
+                '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
             Wait-Exit $run -Expected 1
             $match = Get-Result $run
             Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe' -and
@@ -566,40 +725,309 @@ try {
                 'Failed probe did not publish a failed probe result.'
             Assert ((Read-Log $run) -match 'Expected probe failure') `
                 'CLI did not surface the probe exception.'
+            $events = Assert-ProbeReport $report 'failed' 1 0
+            Assert (@($events | Where-Object { $_.type -eq 'result' }).Count -eq 1) `
+                'Probe exception lost its preceding observation.'
             Assert-NoRunner
         }
 
-        $null = Run-Case 'invalid probe contract returns nonzero' {
-            $fixture = Join-Path $workspace 'probe invalid contract.cs'
-            Write-ProbeFixture $fixture -Mode InvalidContract
-            $run = Start-Logged 'probe-contract' $exe @($fixture, '--wasdk', $WasdkVersion,
-                '--payload', 'none', '--unpackaged', '--no-watch')
+        $null = Run-Case 'structured checks collect failures with and without JSONL' {
+            $fixture = Join-Path $workspace 'probe collected failure.cs'
+            Write-ProbeFixture $fixture -Mode CollectedFailure
+            foreach ($writeReport in @($true, $false)) {
+                $name = if ($writeReport) { 'with-report' } else { 'without-report' }
+                $arguments = @($fixture, '--wasdk', $WasdkVersion, '--payload', 'none', '--unpackaged', '--no-watch')
+                $report = Join-Path $workspace "$name.jsonl"
+                if ($writeReport) { $arguments += @('--results', $report) }
+                $run = Start-Logged $name $exe $arguments
+                Wait-Exit $run -Expected 1
+                $match = Get-Result $run
+                Assert ($match.Result.failureKind -eq 'Report' -and $match.Result.renderSucceeded `
+                    -and $match.Result.reportSummary.failedCheckCount -eq 1 `
+                    -and $match.Result.reportSummary.checkCount -eq 2 `
+                    -and $match.Result.reportSummary.failedCaseCount -eq 1) `
+                    'A failed check stopped later checks or allowed execution to pass.'
+                Assert ((Read-Log $run) -match 'Expected collected failure') 'Missing check failure details.'
+                if ($writeReport) {
+                    $events = Assert-ProbeReport $report 'failed' 2 1
+                    $records = @($events | Where-Object { $_.type -eq 'result' })
+                    Assert ($records.Count -eq 2 -and $records[1].result.observations.continued) `
+                        'A worker-thread observation after a failed check was not retained.'
+                }
+                Assert-NoRunner
+            }
+        }
+
+        $null = Run-Case 'structured pass and observation-only reports' {
+            foreach ($mode in @('Success', 'ObservationOnly')) {
+                $fixture = Join-Path $workspace "probe report $mode.cs"
+                $report = Join-Path $workspace "probe report $mode.jsonl"
+                Write-ProbeFixture $fixture -Mode $mode
+                $run = Start-Logged "report-$mode" $exe @($fixture, '--wasdk', $WasdkVersion,
+                    '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
+                Wait-Exit $run
+                $expectedChecks = if ($mode -eq 'Success') { 1 } else { 0 }
+                $events = Assert-ProbeReport $report 'passed' $expectedChecks 0
+                $end = @($events | Where-Object { $_.type -eq 'complete' })[0]
+                Assert ($end.summary.observationCount -eq 1 -and $end.summary.caseCount -eq 1) `
+                    'Observation-only or passing reports lost their case/observation counts.'
+                Assert-NoRunner
+            }
+        }
+
+        $null = Run-Case 'one-shot sample reports measured JSON values' {
+            $report = Join-Path $workspace 'sample probe.jsonl'
+            $run = Start-Logged 'sample-probe-report' $exe @(
+                (Join-Path $repo 'samples\one-shot-probe.cs'), '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
+            Wait-Exit $run
+            $events = Assert-ProbeReport $report 'passed' 2 0
+            $layout = @($events | Where-Object {
+                $_.type -eq 'result' -and $_.result.case -eq 'layout'
+            })[0]
+            Assert ($layout.result.observations.width -gt 0 -and
+                $layout.result.observations.height -gt 0) 'Sample lost its numeric layout measurements.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'malformed reporting remains a failure when caught' {
+            $fixture = Join-Path $workspace 'probe malformed result.cs'
+            $report = Join-Path $workspace 'malformed result.jsonl'
+            Write-ProbeFixture $fixture -Mode MalformedResult
+            $run = Start-Logged 'malformed-result' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
             Wait-Exit $run -Expected 1
+            $events = Assert-ProbeReport $report 'failed' 0 0
+            $end = @($events | Where-Object { $_.type -eq 'complete' })[0]
+            Assert ([bool] $end.summary.reportingError) 'Caught validation error became a successful probe.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'report persistence failures surface without losing prior records' {
+            $fixture = Join-Path $workspace 'probe locked journal.cs'
+            $report = Join-Path $workspace 'locked journal.jsonl'
+            Write-ProbeFixture $fixture -Mode Success
+            $source = [IO.File]::ReadAllText($fixture)
+            $original = '        Log("Probe fixture completed.");'
+            $escapedPath = $report.Replace('"', '""')
+            $replacement = @"
+        using (var locked = new System.IO.FileStream(@"$escapedPath", System.IO.FileMode.Open,
+            System.IO.FileAccess.ReadWrite, System.IO.FileShare.Read))
+        {
+            try { Log("""@result {"case":"locked","passed":true}"""); }
+            catch (System.IO.IOException) { Log("Caught locked journal write."); }
+        }
+"@
+            Assert ($source.Contains($original)) 'Locked-journal fixture could not find its insertion point.'
+            [IO.File]::WriteAllText($fixture, $source.Replace($original, $replacement))
+            $run = Start-Logged 'locked-journal' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
+            Wait-Exit $run -Expected 1
+            $events = Read-ProbeReport $report
+            $records = @($events | Where-Object { $_.type -eq 'result' })
+            $end = @($events | Where-Object { $_.type -eq 'complete' })[0]
+            Assert ($records.Count -eq 1 -and $records[0].result.case -eq 'layout') `
+                'A persistence error removed a previously flushed observation.'
+            Assert ($end.status -eq 'failed' -and $end.summary.reportingError) `
+                'A caught persistence error allowed the probe to pass.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'Runner crash preserves incremental observations' {
+            $fixture = Join-Path $workspace 'probe crash.cs'
+            $report = Join-Path $workspace 'probe crash.jsonl'
+            Write-ProbeFixture $fixture -Mode Crash
+            $run = Start-Logged 'probe-crash' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch', '--results', $report)
+            Wait-Exit $run -Expected 1
+            $events = Assert-ProbeReport $report 'crashed' 1 0 -Completed $false
+            Assert (@($events | Where-Object { $_.type -eq 'result' }).Count -eq 1) `
+                'Runner exit lost the already-written observation.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'watch replacement correlates superseded probe records' {
+            $fixture = Join-Path $workspace 'probe superseded.cs'
+            $report = Join-Path $workspace 'probe superseded.jsonl'
+            Write-ProbeFixture $fixture -Mode Timeout
+            $source = [IO.File]::ReadAllText($fixture).Replace(
+                'Timeout.InfiniteTimeSpan, CancellationToken.None',
+                'Timeout.InfiniteTimeSpan, cancellationToken')
+            [IO.File]::WriteAllText($fixture, $source)
+            $run = Start-Logged 'probe-superseded' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--timeout', '20', '--results', $report)
+            $initial = Wait-ProbeEvents $report {
+                param($events)
+                @($events | Where-Object { $_.type -eq 'result' }).Count -eq 1
+            }
+            $oldId = @($initial | Where-Object { $_.type -eq 'start' })[0].requestId
+            Write-ProbeFixture $fixture -Mode Success
+            $null = Wait-Result $run -Seconds 30
+            $events = Wait-ProbeEvents $report {
+                param($events)
+                @($events | Where-Object { $_.type -eq 'complete' -and $_.status -eq 'passed' }).Count -eq 1
+            } -Seconds 30
+            $ends = @($events | Where-Object { $_.type -eq 'complete' })
+            Assert (@($ends | Where-Object { $_.requestId -eq $oldId -and $_.status -eq 'superseded' }).Count -eq 1) `
+                'Cooperatively superseded request lost its incomplete outcome.'
+            $pass = @($ends | Where-Object { $_.status -eq 'passed' })[0]
+            Assert ($pass.completed -and $pass.summary.checkCount -eq 1 -and
+                $pass.requestId -ne $oldId) 'New request inherited an old request result.'
+        }
+
+        $null = Run-Case 'report output never overwrites existing files' {
+            $report = Join-Path $workspace 'existing.jsonl'
+            [IO.File]::WriteAllText($report, 'do not overwrite')
+            $run = Start-Logged 'existing-report' $exe @('--results', $report, '--no-watch')
+            Wait-Exit $run -Expected 1
+            Assert ([IO.File]::ReadAllText($report) -eq 'do not overwrite') 'Existing report was overwritten.'
+            $fixture = Join-Path $workspace 'repro.jsonl'
+            Write-ProbeFixture $fixture
+            $before = [IO.File]::ReadAllText($fixture)
+            $run = Start-Logged 'source-report-collision' $exe @($fixture, '--results', $fixture, '--no-watch')
+            Wait-Exit $run -Expected 1
+            Assert ([IO.File]::ReadAllText($fixture) -eq $before) 'Report overwrote the repro source.'
+            $run = Start-Logged 'report-invalid-option' $exe @('--results', 'output.txt')
+            Wait-Exit $run -Expected 2
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'invalid probe contracts return nonzero' {
+            foreach ($mode in @('InvalidContract', 'InvalidParameters')) {
+                $fixture = Join-Path $workspace "probe $mode.cs"
+                Write-ProbeFixture $fixture -Mode $mode
+                $run = Start-Logged "probe-$mode" $exe @($fixture, '--wasdk', $WasdkVersion,
+                    '--payload', 'none', '--unpackaged', '--no-watch')
+                Wait-Exit $run -Expected 1
+                $match = Get-Result $run
+                Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe' -and
+                    $match.Result.failureKind -eq 'Contract') `
+                    'Malformed ProbeAsync was not reported as a probe contract failure.'
+                Assert ((Read-Log $run).Contains(
+                    'ProbeAsync(FrameworkElement, Window, CancellationToken)')) `
+                    'CLI did not surface the expected direct ProbeAsync signature.'
+                Assert-NoRunner
+            }
+        }
+
+        $null = Run-Case 'hello commented hooks can be enabled' {
+            $fixture = Join-Path $workspace 'hello enabled hooks.cs'
+            $source = [IO.File]::ReadAllText((Join-Path $repo 'samples\hello.cs'))
+            foreach ($declaration in @('    // static void OnProcessLaunch()',
+                '    // static async Task ProbeAsync(')) {
+                $start = $source.IndexOf($declaration, [StringComparison]::Ordinal)
+                Assert ($start -ge 0) "Hello is missing the hook template: $declaration"
+                $end = $source.IndexOf('    // }', $start, [StringComparison]::Ordinal)
+                Assert ($end -ge $start) "Hello hook template is missing its closing brace."
+                $end += '    // }'.Length
+                $enabled = $source.Substring($start, $end - $start).Replace('    // ', '    ')
+                $source = $source.Substring(0, $start) + $enabled + $source.Substring($end)
+            }
+            [IO.File]::WriteAllText($fixture, $source)
+            $run = Start-Logged 'hello-hooks' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run
             $match = Get-Result $run
             Assert ($null -ne $match -and $match.Result.executionKind -eq 'Probe' -and
-                $match.Result.failureKind -eq 'Contract') `
-                'Malformed ProbeAsync was not reported as a probe contract failure.'
-            Assert ((Read-Log $run) -match 'static Task ProbeAsync') `
-                'CLI did not surface the expected ProbeAsync signature.'
+                $match.Result.executionSucceeded -and $match.Result.probeSucceeded) `
+                'Uncommenting hello hooks did not complete a successful probe.'
             Assert-NoRunner
         }
 
         $null = Run-Case 'probe timeout stops unresponsive Runner' {
             $fixture = Join-Path $workspace 'probe timeout.cs'
             Write-ProbeFixture $fixture -Mode Timeout
+            $report = Join-Path $workspace 'probe timeout.jsonl'
             $run = Start-Logged 'probe-timeout' $exe @($fixture, '--wasdk', $WasdkVersion,
-                '--payload', 'none', '--unpackaged', '--no-watch', '--timeout', '2')
-            Wait-Exit $run -Expected 1 -Seconds 15
-            Assert ((Read-Log $run) -match 'within 2 seconds') `
+                '--payload', 'none', '--unpackaged', '--no-watch', '--timeout', '6', '--results', $report)
+            Wait-Exit $run -Expected 1 -Seconds 20
+            Assert ((Read-Log $run) -match 'within 6 seconds') `
                 'CLI did not report the configured probe timeout.'
+            $null = Assert-ProbeReport $report 'timedOut' 1 0 -Completed $false
             Assert-NoRunner
         }
 
-        $null = Run-Case 'save and reload in the same Runner' {
+        $null = Run-Case 'direct DLL payload paths and validation' {
+            $sourceDirectory = Join-Path $workspace 'private build output'
+            $reproDirectory = Join-Path $workspace 'payload repros'
+            New-Item -ItemType Directory -Path $sourceDirectory, $reproDirectory -Force | Out-Null
+            $nativeDll = Join-Path $sourceDirectory 'Microsoft.ui.xaml.dll'
+            Copy-Item -LiteralPath (Join-Path $appDirectory 'runner-base\Microsoft.ui.xaml.dll') `
+                -Destination $nativeDll
+            $managedDll = Join-Path $sourceDirectory 'managed-sibling.dll'
+            Copy-Item -LiteralPath (Join-Path $appDirectory 'ReproStudio.Shared.dll') -Destination $managedDll
+            $unrelated = Join-Path $sourceDirectory 'unrelated-output.bin'
+            [IO.File]::WriteAllText($unrelated, 'not part of the selected DLL payload')
+            $relativeDll = '..\private build output\Microsoft.ui.xaml.dll'
+            $choices = @(
+                @{ Name = 'payload-absolute-cli'; Payload = $nativeDll },
+                @{ Name = 'payload-relative-cli'; Payload = $relativeDll },
+                @{ Name = 'payload-relative-header'; Payload = $null }
+            )
+            $selectedKey = $null
+            foreach ($choice in $choices) {
+                $fixture = Join-Path $reproDirectory "$($choice.Name).cs"
+                $png = Join-Path $workspace "$($choice.Name).png"
+                Write-Fixture $fixture '#CC2244' 'Single DLL payload'
+                $header = if ($null -eq $choice.Payload) { $relativeDll } else { 'missing-header-payload.dll' }
+                [IO.File]::WriteAllText($fixture, "// payload: $header`n" + [IO.File]::ReadAllText($fixture))
+                $arguments = @($fixture, '--wasdk', $WasdkVersion, '--unpackaged',
+                    '--headless', '--no-watch', '--screenshot', $png)
+                if ($null -ne $choice.Payload) { $arguments += @('--payload', $choice.Payload) }
+                $run = Start-Logged $choice.Name $exe $arguments
+                Wait-Exit $run
+                $match = Get-Result $run
+                Assert ($null -ne $match) 'Direct DLL payload did not publish a result.'
+                Assert-Capture $match $png
+                $null = Assert-Png $png '#CC2244'
+                Assert ((Read-Log $run).Contains('1 file(s) from ' + $sourceDirectory)) `
+                    'Direct DLL path did not select exactly one file from the build output.'
+                if ($null -ne $selectedKey) {
+                    Assert ($match.Request.pair.key -eq $selectedKey) `
+                        'Absolute, relative and header DLL paths selected different cache entries.'
+                }
+                $selectedKey = $match.Request.pair.key
+                $prepared = @(Get-ChildItem -LiteralPath (Join-Path $workspace 'cache\versions') `
+                    -Directory -Filter 'pair-v*-*' | Where-Object {
+                        (Read-IpcJson (Join-Path $_.FullName 'runner-pair.json')).pair.key -eq $selectedKey
+                    })
+                Assert ($prepared.Count -eq 1) 'Could not identify the prepared single-DLL cache entry.'
+                $cachedDll = Join-Path $prepared[0].FullName 'Microsoft.ui.xaml.dll'
+                Assert ((Get-FileHash -LiteralPath $cachedDll -Algorithm SHA256).Hash -eq
+                    (Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash) `
+                    'Selected DLL bytes were not copied into the prepared runner root.'
+                Assert (-not (Test-Path -LiteralPath (Join-Path $prepared[0].FullName 'managed-sibling.dll')) -and
+                    -not (Test-Path -LiteralPath (Join-Path $prepared[0].FullName 'unrelated-output.bin'))) `
+                    'Single-DLL payload copied unrelated build outputs.'
+                Assert-NoRunner
+            }
+
+            $invalid = @(
+                @{ Name = 'payload-missing-dll'; Path = (Join-Path $sourceDirectory 'missing.dll');
+                   Error = 'Payload DLL not found' },
+                @{ Name = 'payload-non-dll'; Path = $unrelated;
+                   Error = 'single-file payload must be a native .dll' },
+                @{ Name = 'payload-managed-dll'; Path = $managedDll;
+                   Error = 'loose native payload cannot replace managed SDK/Runner assets' }
+            )
+            foreach ($choice in $invalid) {
+                $run = Start-Logged $choice.Name $exe @($fixture, '--wasdk', $WasdkVersion,
+                    '--payload', $choice.Path, '--unpackaged', '--provision-only')
+                Wait-Exit $run -Expected 1
+                Assert ((Read-Log $run).Contains($choice.Error)) `
+                    "Invalid payload did not produce its expected diagnostic: $($choice.Name)."
+                Assert-NoRunner
+            }
+        }
+
+        $null = Run-Case 'repro saves reload; payload changes wait for a save' {
             $fixture = Join-Path $workspace 'repro with spaces.cs'
             $png = Join-Path $workspace 'watch capture.png'
+            $payloadDirectory = Join-Path $workspace 'watch payload'
+            New-Item -ItemType Directory -Path $payloadDirectory -Force | Out-Null
             Write-Fixture $fixture '#CC2244' 'Before save'
-            $run = Start-Logged 'watch' $exe (@($fixture) + $stock + @('--screenshot', $png))
+            $run = Start-Logged 'watch' $exe @($fixture, '--wasdk', $WasdkVersion,
+                '--payload', $payloadDirectory, '--unpackaged', '--headless', '--screenshot', $png)
             $first = Wait-Result $run
             Assert-Capture $first $png
             $before = Assert-Png $png '#CC2244'
@@ -642,6 +1070,45 @@ try {
                 $live[0].CreationDate -eq $runner[0].CreationDate -and -not $run.Process.HasExited) `
                 'Saving relaunched the Runner or stopped the CLI.'
             Assert ((Read-Log $run) -match 'pushed') 'CLI did not report the saved request.'
+
+            $payloadFile = Join-Path $payloadDirectory 'payload-smoke.bin'
+            $stockPayloadFile = Join-Path (Split-Path -Parent $runner[0].ExecutablePath) 'payload-smoke.bin'
+            [IO.File]::WriteAllText($payloadFile, 'private build ready')
+            $requestPath = Join-Path (Split-Path -Parent $sameScene.Path) 'request.json'
+            $idle = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                Assert (-not $run.Process.HasExited) 'Payload edit stopped the CLI.'
+                Assert ((Read-IpcJson $requestPath).requestId -eq $sameScene.Result.requestId) `
+                    'Payload edit published a request without a repro save.'
+                Assert ((Read-Log $run) -notmatch 'relaunching:') `
+                    'Payload edit triggered automatic reprovisioning.'
+                Start-Sleep -Milliseconds 250
+            } while ($idle.Elapsed.TotalSeconds -lt 6)
+            $live = @(Get-PrivateProcesses | Where-Object {
+                [IO.Path]::GetFileName($_.ExecutablePath) -eq 'ReproStudio.Runner.exe'
+            })
+            Assert ($live.Count -eq 1 -and $live[0].ProcessId -eq $runner[0].ProcessId -and
+                $live[0].CreationDate -eq $runner[0].CreationDate) `
+                'Payload edit automatically replaced the Runner.'
+            Assert (-not (Test-Path -LiteralPath $stockPayloadFile)) `
+                'Payload edit modified the running stock cache entry.'
+
+            [IO.File]::AppendAllText($fixture, "`n// Pick up the completed private build.`n")
+            $refreshed = Wait-Result $run $sameScene.Result.requestId -Seconds 90
+            Assert ($refreshed.Request.pair.key -ne $first.Request.pair.key) `
+                'Repro save did not select the changed payload.'
+            Assert-Capture $refreshed $png
+            $null = Assert-Png $png $color
+            $live = @(Get-PrivateProcesses | Where-Object {
+                [IO.Path]::GetFileName($_.ExecutablePath) -eq 'ReproStudio.Runner.exe'
+            })
+            Assert ($live.Count -eq 1 -and $live[0].ExecutablePath -ne $runner[0].ExecutablePath) `
+                'Repro save did not launch a separate payload cache entry.'
+            $cachedPayloadFile = Join-Path (Split-Path -Parent $live[0].ExecutablePath) 'payload-smoke.bin'
+            Assert ([IO.File]::ReadAllText($cachedPayloadFile) -eq 'private build ready') `
+                'Changed payload was not copied into the prepared cache entry.'
+            Assert (-not (Test-Path -LiteralPath $stockPayloadFile)) `
+                'Payload refresh modified the stock cache entry.'
         }
 
         $null = Run-Case 'invalid C# returns failure and stops Runner' {
@@ -654,6 +1121,145 @@ try {
             Assert ($null -ne $match -and -not $match.Result.renderSucceeded) `
                 'Invalid snippet has no matching failed render result.'
             Assert ((Read-Log $run) -match 'CS0246|SmokeMissingType') 'CLI did not surface the compiler diagnostic.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'SDK-first default runtimes match the chosen SDK' {
+            $fixture = Join-Path $workspace 'matched SDK choices.cs'
+            Write-ProbeFixture $fixture 'success'
+            foreach ($sdkToken in @($WasdkVersion, 'latest')) {
+                $name = if ($sdkToken -eq 'latest') { 'sdk-latest-matched' } else { 'sdk-pinned-matched' }
+                $run = Start-Logged $name $exe @($fixture, '--winappsdk', $sdkToken,
+                    '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+                Wait-Exit $run
+                $match = Get-Result $run
+                Assert ($null -ne $match -and $match.Result.executionSucceeded) 'SDK-first default execution failed.'
+                $pair = $match.Request.pair
+                Assert ($pair.sdkWinAppSdkVersion -eq $pair.nativeWinAppRuntimeVersion `
+                    -and $pair.sdkWinUiVersion -eq $pair.nativeWinUiVersion) `
+                    'Default native runtime choices did not match both SDK choices.'
+                Assert ($match.Request.versionSelection.winAppSdk -eq $sdkToken `
+                    -and $match.Request.versionSelection.winAppRuntime -eq 'match' `
+                    -and $match.Request.versionSelection.winUiRuntime -eq 'match') `
+                    'Requested SDK/default matching modes were lost in Runner IPC.'
+                Assert-NoRunner
+            }
+        }
+
+        $null = Run-Case 'four independent SDK and runtime choices' {
+            $fixture = Join-Path $workspace 'four version choices.cs'
+            Write-ProbeFixture $fixture 'success'
+            $assets = Get-Content -LiteralPath (Join-Path $repo 'src\ReproStudio.Runner\obj\project.assets.json') -Raw |
+                ConvertFrom-Json
+            $winuiLibrary = @($assets.libraries.PSObject.Properties | Where-Object {
+                $_.Name.StartsWith('Microsoft.WindowsAppSDK.WinUI/')
+            })
+            Assert ($winuiLibrary.Count -eq 1) 'Expected one restored WinUI SDK package.'
+            $winuiVersion = $winuiLibrary[0].Name.Split('/')[1]
+            $packageRoot = @($assets.packageFolders.PSObject.Properties)[0].Name
+            $package = Join-Path $packageRoot ("microsoft.windowsappsdk.winui\$winuiVersion\microsoft.windowsappsdk.winui.$winuiVersion.nupkg")
+            Assert (Test-Path -LiteralPath $package -PathType Leaf) 'Restored WinUI SDK archive is missing.'
+            $localSdk = Join-Path $workspace 'private WinUI SDK.nupkg'
+            Copy-Item -LiteralPath $package -Destination $localSdk
+            $baseSdk = Get-Property $runnerProject 'WasdkVersion' 'four-choice-sdk-version'
+            $run = Start-Logged 'four-choices' $exe @($fixture,
+                '--winappsdk', $baseSdk, '--winui-sdk', $localSdk,
+                '--winapp-runtime', $WasdkVersion, '--winui-runtime', $winuiVersion,
+                '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+            Wait-Exit $run
+            $match = Get-Result $run
+            Assert ($null -ne $match -and $match.Result.executionSucceeded) 'Independent SDK/runtime selection failed.'
+            Assert ($match.Request.sdk -eq $baseSdk -and $match.Request.sdkWinUiToken -eq $localSdk `
+                -and $match.Request.wasdkVersion -eq $WasdkVersion -and $match.Request.winUiToken -eq $winuiVersion) `
+                'Runner did not receive all four independent selections.'
+            $firstKey = $match.Request.pair.key
+            Assert ($match.Request.pair.apiLabel -match 'WinUI SDK' -and $match.Request.pair.nativeLabel -match 'WinUI Runtime') `
+                'Pair labels must distinguish WinUI managed APIs from native runtime.'
+            Assert-NoRunner
+
+            # A rebuilt archive with the same path/version must not reuse its old pair.
+            $stream = [IO.File]::Open($localSdk, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+            try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+            $rebuilt = Start-Logged 'four-choices-rebuilt' $exe @($fixture,
+                '--winappsdk', $baseSdk, '--winui-sdk', $localSdk,
+                '--winapp-runtime', $WasdkVersion, '--winui-runtime', $winuiVersion,
+                '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+            Wait-Exit $rebuilt
+            $next = Get-Result $rebuilt
+            Assert ($null -ne $next -and $next.Result.executionSucceeded -and $next.Request.pair.key -ne $firstKey) `
+                'Changed local WinUI SDK archive reused stale content.'
+            Assert-NoRunner
+
+            $matched = Start-Logged 'local-sdk-matched-runtime' $exe @($fixture,
+                '--winappsdk', $baseSdk, '--winui-sdk', $localSdk,
+                '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+            Wait-Exit $matched
+            $next = Get-Result $matched
+            Assert ($null -ne $next -and $next.Result.executionSucceeded `
+                -and $next.Request.pair.sdkWinAppSdkVersion -eq $next.Request.pair.nativeWinAppRuntimeVersion `
+                -and $next.Request.pair.sdkWinUiVersion -eq $next.Request.pair.nativeWinUiVersion `
+                -and $next.Request.pair.nativeWinUiToken -eq $localSdk `
+                -and $next.Request.pair.nativeWinUiSelection -eq 'match') `
+                'Match SDK did not use the local SDK package for native WinUI too.'
+            Assert ($next.Request.versionSelection.winUiRuntime -eq 'match') `
+                'A derived native WinUI package replaced the requested match mode.'
+            Assert-NoRunner
+
+            foreach ($sdkChoice in @(
+                @{ Name = 'winui-first-published'; Token = $winuiVersion },
+                @{ Name = 'winui-first-local'; Token = $localSdk }
+            )) {
+                $derived = Start-Logged $sdkChoice.Name $exe @($fixture,
+                    '--winappsdk', 'from-winui', '--winui-sdk', $sdkChoice.Token,
+                    '--winapp-runtime', 'match', '--winui-runtime', 'match',
+                    '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+                Wait-Exit $derived
+                $next = Get-Result $derived
+                Assert ($null -ne $next -and $next.Result.executionSucceeded) `
+                    'WinUI-first dependency-driven execution failed.'
+                Assert ($next.Request.versionSelection.winAppSdk -eq 'from-winui' `
+                    -and $next.Request.versionSelection.winUiSdk -eq $sdkChoice.Token `
+                    -and $next.Request.pair.sdkWinUiVersion -eq $winuiVersion `
+                    -and $next.Request.pair.nativeWinUiVersion -eq $winuiVersion `
+                    -and $next.Request.pair.sdkWinAppSdkVersion -eq $next.Request.pair.nativeWinAppRuntimeVersion) `
+                    'WinUI-first selection did not keep the requested SDK and matching dependency graph.'
+                Assert-NoRunner
+            }
+
+            $independent = Start-Logged 'winui-first-independent-runtime' $exe @($fixture,
+                '--winappsdk', 'from-winui', '--winui-sdk', $winuiVersion,
+                '--winapp-runtime', $WasdkVersion, '--winui-runtime', 'runtime',
+                '--payload', 'none', '--unpackaged', '--headless', '--no-watch')
+            Wait-Exit $independent
+            $next = Get-Result $independent
+            Assert ($null -ne $next -and $next.Result.executionSucceeded `
+                -and $next.Request.versionSelection.winAppSdk -eq 'from-winui' `
+                -and $next.Request.pair.sdkWinUiVersion -eq $winuiVersion `
+                -and $next.Request.pair.nativeWinAppRuntimeVersion -eq $WasdkVersion `
+                -and $next.Request.versionSelection.winUiRuntime -eq 'runtime') `
+                'WinUI-first SDK selection did not allow a separately selected native runtime stack.'
+            Assert-NoRunner
+        }
+
+        $null = Run-Case 'invalid WinUI SDK combinations fail before launch' {
+            $fixture = Join-Path $workspace 'invalid SDK choices.cs'
+            Write-ProbeFixture $fixture 'success'
+            $run = Start-Logged 'sdk-base-override' $exe @($fixture, '--winappsdk', 'base',
+                '--winui-sdk', '2.2.1', '--winapp-runtime', $WasdkVersion,
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run -Expected 1
+            Assert ((Read-Log $run) -match 'Bundled WinAppSDK APIs cannot be combined with a WinUI SDK override') `
+                'Base/WinUI SDK conflict did not explain its incompatibility.'
+            Assert ($null -eq (Get-Result $run)) 'Invalid SDK combination launched a Runner.'
+            Assert-NoRunner
+
+            $run = Start-Logged 'sdk-from-winui-missing-package' $exe @($fixture,
+                '--winappsdk', 'from-winui', '--winui-sdk', 'default',
+                '--payload', 'none', '--unpackaged', '--no-watch')
+            Wait-Exit $run -Expected 1
+            Assert ((Read-Log $run) -match 'from-winui requires --winui-sdk') `
+                'A missing WinUI SDK did not explain how to complete the dependency-driven selection.'
+            Assert ($null -eq (Get-Result $run)) 'Incomplete WinUI-first selection launched a Runner.'
             Assert-NoRunner
         }
 

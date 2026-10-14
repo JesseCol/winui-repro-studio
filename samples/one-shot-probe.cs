@@ -1,5 +1,5 @@
 // repro: Awaitable one-shot probe
-// wasdk: 2.2
+// winappsdk: 2.2
 
 class Repro
 {
@@ -17,22 +17,32 @@ class Repro
         </Grid>
         """;
 
-    static void Setup(ReproContext context)
+    static void Setup(FrameworkElement root, Window window)
     {
-        Log($"Setup: loaded={context.Root.IsLoaded}");
+        window.Title = "One-shot probe";
+        Log($"Setup: loaded={root.IsLoaded}");
     }
 
     static async Task ProbeAsync(
-        ReproContext context,
+        FrameworkElement root,
+        Window window,
         CancellationToken cancellationToken)
     {
-        Log($"ProbeAsync: loaded={context.Root.IsLoaded}, xamlRoot={context.Root.XamlRoot is not null}");
+        Log($"ProbeAsync: loaded={root.IsLoaded}, xamlRoot={root.XamlRoot is not null}, uiThread={window.DispatcherQueue.HasThreadAccess}");
+        Log("@result " + System.Text.Json.JsonSerializer.Serialize(new
+        {
+            @case = "layout",
+            step = "ready",
+            passed = root.IsLoaded && root.XamlRoot is not null,
+            observations = new { width = root.ActualWidth, height = root.ActualHeight }
+        }));
         await Task.Delay(500, cancellationToken);
 
-        var status = (TextBlock)context.Root.FindName("Status");
+        var status = (TextBlock)root.FindName("Status");
         status.Text = "Probe complete";
-        ((Grid)context.Root).Background = new SolidColorBrush(
+        ((Grid)root).Background = new SolidColorBrush(
             Microsoft.UI.ColorHelper.FromArgb(255, 34, 102, 204));
+        Log("""@result {"case":"greeting","step":"updated","passed":true,"observations":{"text":"Probe complete"}}""");
         Log("ProbeAsync completed.");
     }
 }

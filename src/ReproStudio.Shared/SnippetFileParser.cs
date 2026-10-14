@@ -23,6 +23,8 @@ public sealed class ParsedSnippetFile
 
     public string? Sdk { get; init; }
 
+    public string? SdkWinUiToken { get; init; }
+
     /// <summary>
     /// WinUI override from the header (<c>// winui:</c>): a version, a path to a
     /// local <c>.nupkg</c>, or null when the header says "default" / is missing.
@@ -30,7 +32,7 @@ public sealed class ParsedSnippetFile
     public string? WinUiToken { get; init; }
 
     /// <summary>
-    /// Folder of loose files to copy over the provisioned runner (<c>// payload:</c>),
+    /// Native DLL or folder of loose files to copy over the provisioned runner (<c>// payload:</c>),
     /// or null when the header does not say. Relative paths are resolved against the
     /// repro file.
     /// </summary>
@@ -83,7 +85,7 @@ public static class SnippetFileParser
 
     private static readonly HashSet<string> KnownKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "repro", "title", "wasdk", "winui", "sdk", "payload", "packaged", "dpi",
+        "repro", "title", "wasdk", "winui", "sdk", "winui-sdk", "payload", "packaged", "dpi",
         "theme", "flow", "background",
     };
 
@@ -101,8 +103,9 @@ public static class SnippetFileParser
         return new ParsedSnippetFile
         {
             Title = title,
-            WasdkVersion = Get(header, "wasdk"),
+            WasdkVersion = NormalizeWinUi(Get(header, "wasdk")),
             Sdk = Get(header, "sdk"),
+            SdkWinUiToken = NormalizeWinUi(Get(header, "winui-sdk")),
             WinUiToken = winuiToken,
             PayloadDir = Get(header, "payload"),
             Packaged = ParseBool(Get(header, "packaged")),
@@ -149,6 +152,13 @@ public static class SnippetFileParser
             }
 
             string key = content[..colon].Trim();
+            key = key.ToLowerInvariant() switch
+            {
+                "winappsdk" => "sdk",
+                "winapp-runtime" => "wasdk",
+                "winui-runtime" => "winui",
+                _ => key,
+            };
             string value = content[(colon + 1)..].Trim();
             if (KnownKeys.Contains(key) && !map.ContainsKey(key))
             {

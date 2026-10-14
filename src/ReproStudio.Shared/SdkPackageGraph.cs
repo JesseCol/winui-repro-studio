@@ -60,7 +60,8 @@ internal sealed class SdkPackageGraph(
     }
 
     public async Task<IReadOnlyList<SdkPackage>> ResolveAsync(
-        string? wasdk, WinUiOverride? winui, Func<WinUiOverride, string> extractLocal, CancellationToken ct)
+        string? wasdk, WinUiOverride? winui, Func<WinUiOverride, string> extractLocal, CancellationToken ct,
+        bool validateWinUiOverride = false, SdkPackage? winUiRoot = null)
     {
         var roots = new Dictionary<string, SdkPackage>(StringComparer.OrdinalIgnoreCase);
         async Task<SdkPackage> ReadAsync(string id, NuGetVersion version)
@@ -73,12 +74,16 @@ internal sealed class SdkPackageGraph(
             var package = await ReadAsync("Microsoft.WindowsAppSDK", NuGetVersion.Parse(wasdk)).ConfigureAwait(false);
             roots.Add(package.Id, package);
         }
-        if (winui is not null)
+        if (winUiRoot is not null)
+            roots[winUiRoot.Id] = winUiRoot;
+        else if (winui is not null)
         {
             SdkPackage package;
             if (winui.LocalNupkgPath is not null)
             {
                 string directory = extractLocal(winui);
+                if (!Directory.EnumerateFiles(directory, "*.nuspec").Any())
+                    throw new InvalidOperationException("A full WinUI package must contain nuspec SDK/dependency metadata.");
                 using var reader = new PackageFolderReader(directory);
                 PackageIdentity identity = reader.GetIdentity();
                 if (!identity.Id.Equals("Microsoft.WindowsAppSDK.WinUI", StringComparison.OrdinalIgnoreCase))
@@ -89,14 +94,14 @@ internal sealed class SdkPackageGraph(
             roots[package.Id] = package;
         }
         return await ResolveClosureAsync(roots, ReadAsync,
-            (id, token) => feed.ListVersionsAsync(id, includePrerelease: true, token), ct).ConfigureAwait(false);
+            (id, token) => feed.ListVersionsAsync(id, includePrerelease: true, token), ct, validateWinUiOverride).ConfigureAwait(false);
     }
 
     internal static async Task<IReadOnlyList<SdkPackage>> ResolveClosureAsync(
         IReadOnlyDictionary<string, SdkPackage> roots,
         Func<string, NuGetVersion, Task<SdkPackage>> readPackage,
         Func<string, CancellationToken, Task<IReadOnlyList<NuGetVersion>>> listVersions,
-        CancellationToken ct)
+        CancellationToken ct, bool validateWinUiOverride = false)
     {
         var selected = new Dictionary<string, SdkPackage>(roots, StringComparer.OrdinalIgnoreCase);
         var available = new Dictionary<string, IReadOnlyList<NuGetVersion>>(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +109,7 @@ internal sealed class SdkPackageGraph(
         {
             ct.ThrowIfCancellationRequested();
             var constraints = new Dictionary<string, List<VersionRange>>(StringComparer.OrdinalIgnoreCase);
+            var rootConflicts = new List<string>();
             var reached = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var queue = new Queue<SdkPackage>(roots.Values);
             while (queue.TryDequeue(out var package))
@@ -111,9 +117,15 @@ internal sealed class SdkPackageGraph(
                 if (!reached.Add(package.Id)) continue;
                 foreach (var dependency in package.Dependencies)
                 {
-                    // An explicit WinUI override intentionally wins over a metapackage's
-                    // WinUI dependency. Other constraints, including upper bounds, intersect.
-                    if (roots.ContainsKey(dependency.Id)) continue;
+                    if (roots.TryGetValue(dependency.Id, out var root))
+                    {
+                        // Native overrides retain the existing replacement semantics.
+                        // SDK overrides and dependency-driven native roots must
+                        // satisfy every dependency range.
+                        if (validateWinUiOverride && !dependency.VersionRange.Satisfies(root.Version))
+                            rootConflicts.Add($"{package.Key} requires {dependency.Id} {dependency.VersionRange}; selected {root.Key}.");
+                        continue;
+                    }
                     if (!constraints.TryGetValue(dependency.Id, out var ranges))
                         constraints.Add(dependency.Id, ranges = []);
                     ranges.Add(dependency.VersionRange);
@@ -152,8 +164,8 @@ internal sealed class SdkPackageGraph(
             if (next.Count == selected.Count && next.All(p =>
                 selected.TryGetValue(p.Key, out var old) && old.Version == p.Value.Version))
             {
-                if (unsatisfied.Count > 0)
-                    throw new InvalidOperationException(string.Join(" ", unsatisfied));
+                if (unsatisfied.Count > 0 || rootConflicts.Count > 0)
+                    throw new InvalidOperationException(string.Join(" ", unsatisfied.Concat(rootConflicts)));
                 return next.Values.OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase).ToArray();
             }
             selected = next;

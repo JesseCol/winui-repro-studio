@@ -1,5 +1,5 @@
 // repro: Generated Win32 bindings with CsWin32
-// wasdk: 2.2.0
+// winappsdk: 2.2.0
 // win32: GetWindowRect, GetDpiForWindow
 
 using System.ComponentModel;

@@ -15,11 +15,13 @@ public sealed class CliOptions
 
     public string? Sdk { get; private set; }
 
+    public string? SdkWinUi { get; private set; }
+
     /// <summary>WinUI override (a version or a local .nupkg), overriding <c>// winui:</c>.</summary>
     public string? WinUi { get; private set; }
 
     /// <summary>
-    /// Folder of loose files to copy over the runner, overriding <c>// payload:</c>.
+    /// Native DLL or folder of loose files to copy over the runner, overriding <c>// payload:</c>.
     /// When not given, a <c>payload\</c> folder next to the exe is used if it has files.
     /// </summary>
     public string? Payload { get; private set; }
@@ -38,6 +40,9 @@ public sealed class CliOptions
 
     /// <summary>PNG output path, relative to the invoking working directory.</summary>
     public string? Screenshot { get; private set; }
+
+    /// <summary>New JSONL output file, relative to the invoking working directory.</summary>
+    public string? Results { get; private set; }
 
     /// <summary>Maximum seconds to wait for a Runner request to finish.</summary>
     public int TimeoutSeconds { get; private set; } = 60;
@@ -74,20 +79,37 @@ public sealed class CliOptions
           dotnet run -- --help               Pass host options after "--".
 
         options:
-          --wasdk <version>   Windows App SDK version. Partial is fine ("2.2" picks the
-                              newest 2.2). Overrides the file's "// wasdk:" header.
-          --winui <ver|path>  Override just the WinUI component: a version, or the path to
-                              a local .nupkg. Overrides "// winui:".
-          --sdk <ver|match|base>
-                              SDK/API used to compile and execute C#. Default: match
-                              the native runtime source. A WASDK version selects APIs
-                              independently; base keeps the bundled managed APIs.
-                              Partial versions resolve like --wasdk. Overrides "// sdk:".
-          --payload <dir>     Copy every file in <dir> over the runner, after the Windows
-                              App SDK version is laid down. The quickest way to test a
-                              private build: drop Microsoft.ui.xaml.dll in and run.
+          --winappsdk <ver|latest|from-winui|match|base>
+                              WinAppSDK managed APIs. Default: latest stable SDK.
+                              from-winui uses the --winui-sdk package's dependencies.
+                              match follows the native graph; base keeps bundled APIs.
+                              Partial versions resolve to the newest match.
+                              default means latest for WinAppSDK, match for runtimes.
+          --winui-sdk <ver|path>
+                              WinUI SDK override: published version or full .nupkg.
+                              Default: follow WinAppSDK. Not supported with base APIs.
+                              Use --winappsdk from-winui to let this package choose
+                              the SDK dependency graph instead of overriding a release.
+          --winapp-runtime <version|match|latest|from-winui>
+                              Native implementation. Default: match WinAppSDK.
+                              latest selects the newest native stack independently.
+                              from-winui follows the --winui-runtime package's dependencies.
+                              Partial is fine ("2.2" picks the newest 2.2).
+          --winui-runtime <ver|path|match|runtime>
+                              WinUI Runtime override: published version or .nupkg.
+                              Default: match WinUI SDK. runtime uses the WinUI component
+                              supplied by the selected native WinAppRuntime.
+                              With --winappsdk match and no explicit native version,
+                              a full WinUI Runtime package's dependencies pick the stack.
+          --sdk, --wasdk, --winui
+                              Legacy aliases for --winappsdk, --winapp-runtime and
+                              --winui-runtime. Existing headers work too.
+          --payload <path>    Copy one native .dll or the files in a directory over the
+                              prepared runner. A DLL path copies only that file, keeping
+                              its name; sibling files are not included.
                               Defaults to a "payload" folder next to this exe.
-                              Overrides "// payload:".
+                              Overrides "// payload:". Not watched; changes take effect
+                              on the next repro save or launch.
           --packaged          Run the runner with package identity. Needs Developer Mode.
           --unpackaged        Force no package identity, even if the file asks for it.
           --prerelease        Include prerelease versions when resolving and listing.
@@ -95,6 +117,9 @@ public sealed class CliOptions
                               folder after each render; --screenshot overrides the path.
           --screenshot <png>  Save a PNG after each render, also in visible mode.
                               Uses Windows.Graphics.Capture, with a reported XAML fallback.
+          --results <jsonl>   Record structured @result Log messages incrementally.
+                              Includes runtime metadata and per-request completion.
+                              Creates a new file; never overwrites existing output.
           --timeout <seconds> Maximum time for rendering, ProbeAsync, and capture.
                               Default: 60. The CLI stops an unresponsive Runner.
           --no-watch          Launch and exit, instead of watching the file for saves.
@@ -110,7 +135,7 @@ public sealed class CliOptions
           -h, --help          Show this help.
 
         while watching:
-          V                  List WASDK versions without stopping the preview.
+          V                  List WinAppRuntime versions without stopping the preview.
           Ctrl+C             Stop the runner and exit.
           The full path to edit is repeated below the console instructions.
           With redirected input, use --list instead of the V shortcut.
@@ -124,9 +149,10 @@ public sealed class CliOptions
           how it runs. Everything is optional.
 
             // repro:      a friendly name
-            // wasdk:      2.2                 Windows App SDK version
-            // sdk:        match | base | 2.4.1-experimental
-            // winui:      3.0.0-x  |  C:\p.nupkg  |  default
+            // winappsdk:       latest | from-winui | match | base | 2.4.1-experimental
+            // winui-sdk:       3.0.0-x | C:\p.nupkg | default
+            // winapp-runtime:  match | latest | from-winui | 2.2
+            // winui-runtime:   match | runtime | 3.0.0-x | C:\p.nupkg
             // packaged:   yes | no            run with package identity
             // theme:      light | dark | default
             // flow:       ltr | rtl
@@ -144,12 +170,15 @@ public sealed class CliOptions
 
         examples:
           ReproStudio
-          ReproStudio --wasdk 2.2
+          ReproStudio --winappsdk 2.2
           ReproStudio bug.cs
-          ReproStudio bug.cs --wasdk 2.2 --packaged
+          ReproStudio bug.cs --winappsdk from-winui --winui-sdk 3.0.0
+          ReproStudio bug.cs --winappsdk from-winui --winui-sdk C:\builds\private-winui.nupkg
+          ReproStudio bug.cs --winappsdk 2.2 --winapp-runtime 2.1 --winui-runtime runtime
+          ReproStudio bug.cs --winappsdk 2.2 --packaged
           ReproStudio bug.cs --headless --no-watch
           ReproStudio bug.cs --headless --screenshot captures\bug.png
-          ReproStudio bug.cs --winui C:\builds\Microsoft.WindowsAppSDK.WinUI.3.0.0.nupkg
+          ReproStudio bug.cs --winui-runtime C:\builds\Microsoft.WindowsAppSDK.WinUI.3.0.0.nupkg
         """;
 
     /// <summary>
@@ -220,6 +249,17 @@ public sealed class CliOptions
 
                     options.TimeoutSeconds = seconds;
                     break;
+                case "--results":
+                    if (!TryTakeValue(args, ref i, out string? results, out error))
+                        return false;
+                    if (string.IsNullOrWhiteSpace(results)
+                        || !Path.GetExtension(results).Equals(".jsonl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "--results needs a JSONL file path, such as results\\probe.jsonl.";
+                        return false;
+                    }
+                    options.Results = results;
+                    break;
                 case "--provision-only":
                     options.ProvisionOnly = true;
                     options.Watch = false;
@@ -231,6 +271,7 @@ public sealed class CliOptions
                     options.Packaged = false;
                     break;
                 case "--wasdk":
+                case "--winapp-runtime":
                     if (!TryTakeValue(args, ref i, out string? wasdk, out error))
                     {
                         return false;
@@ -239,6 +280,7 @@ public sealed class CliOptions
                     options.Wasdk = wasdk;
                     break;
                 case "--winui":
+                case "--winui-runtime":
                     if (!TryTakeValue(args, ref i, out string? winui, out error))
                     {
                         return false;
@@ -247,9 +289,14 @@ public sealed class CliOptions
                     options.WinUi = winui;
                     break;
                 case "--sdk":
+                case "--winappsdk":
                     if (!TryTakeValue(args, ref i, out string? sdk, out error)) return false;
                     try { options.Sdk = ReproStudio.Shared.SdkSelection.Normalize(sdk); }
                     catch (ArgumentException ex) { error = ex.Message; return false; }
+                    break;
+                case "--winui-sdk":
+                    if (!TryTakeValue(args, ref i, out string? sdkWinUi, out error)) return false;
+                    options.SdkWinUi = sdkWinUi;
                     break;
                 case "--payload":
                     if (!TryTakeValue(args, ref i, out string? payload, out error))
@@ -277,6 +324,11 @@ public sealed class CliOptions
             }
         }
 
+        if (options.Results is not null && (options.ProvisionOnly || options.List || options.Doctor))
+        {
+            error = "--results requires launching a repro, not --provision-only, --list, or --doctor.";
+            return false;
+        }
         return true;
     }
 

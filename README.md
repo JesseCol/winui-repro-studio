@@ -4,8 +4,16 @@ A small tool for reproducing WinUI / Windows App SDK bugs. Run one `.cs` file,
 edit it, and save to refresh a live preview. Change the runtime version or drop
 in a private DLL without rebuilding the tool.
 
-SDK/API and native runtime can also be selected separately: compile against one,
-run on another. They match by default; see the
+Pick a **WinAppSDK** version; WinUI and both runtimes follow it by default.
+Without a version, WinAppSDK uses the latest stable release. Or choose a
+**WinUI SDK** version or local package and let its dependencies select the stack:
+`--winappsdk from-winui --winui-sdk <version-or-package>`.
+The Runner's resizable, modeless **Versions** window starts with those simple
+choices and leaves the preview usable. **Build with** chooses **WinAppSDK** or
+**WinUI**. **Use a different runtime** reveals **Run with**, which chooses
+**WinAppRuntime** or **WinUI** independently. WinUI selections determine their
+companion packages through NuGet dependencies. Version entries show the original
+publication month when available and mark the latest stable release on its concrete version. See the
 [SDK/runtime guide](docs/guide.md#sdkapi-and-runtime) for compatibility repros.
 
 ## Run from source

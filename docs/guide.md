@@ -13,7 +13,7 @@ Back to the [README](../README.md).
 | See the edit/save loop | [Visual walkthrough](#run-it-change-it-keep-the-pixels) |
 | Choose APIs and native runtime separately | [SDK/API and runtime](#sdkapi-and-runtime) |
 | Pin, edit, or switch runtime from the preview | [Runner toolbar](#runner-toolbar) |
-| Test a private DLL | [Payload folder](#test-a-private-build-the-payload-folder) |
+| Test a private DLL | [DLL or payload folder](#test-a-private-build-the-payload-folder) |
 | Save a screenshot | [Headless runs and screenshots](#headless-runs-and-screenshots) |
 | Diagnose a failed run | [Troubleshooting](#when-something-fails) |
 | Find the code behind a feature | [Code map](how-it-works.md#where-to-change-what) |
@@ -70,7 +70,7 @@ not another launch.
 </details>
 
 Ordinary XAML and C# edits update in place. A launch-time change, such as
-another `// wasdk:` version, instead prints **relaunching** and starts the
+another `// winappsdk:` version, instead prints **relaunching** and starts the
 matching Runner.
 
 ### 3. Save a PNG without the pop-up
@@ -126,45 +126,96 @@ These controls are outside your repro's XAML:
   `--clear-cache` does not delete this preference. Headless Runners stay
   non-topmost without changing the saved choice.
 - **Open in VS Code** opens the original `.cs` path printed by the host, including
-  the bundled hello sample when no file was specified. Stable Visual Studio Code
-  must be installed in its standard user/system location, registered under App
-  Paths, or have `Code.exe` on PATH. The tool launches that executable directly,
-  not `code.cmd` or your default editor. Missing files/installations show errors.
-- **Runtime: ...** opens a searchable dialog. Choose **Windows App SDK** *or*
-  **WinUI**, select one version, then **Apply and restart**. Stable versions are
-  shown by default; **Include prereleases** is optional. In WinUI mode, **Browse**
-  selects a local `.nupkg` instead of a published version. It uses the existing
-  content-keyed package cache; it does not watch or invalidate private packages.
-  A mixed initial CLI configuration is identified explicitly, but the dialog
-  can only apply one choice.
+  the bundled hello sample when no file was specified. By default, it launches
+  stable VS Code in a **new window**, equivalent to `code -n`. VS Code must be
+  installed in its standard user/system location, registered under App Paths,
+  or have `Code.exe` on PATH. The tool launches that executable directly, not
+  `code.cmd`. The button label changes when you choose another editor.
+- **Settings** chooses stable VS Code or a custom editor. For a custom editor,
+  enter or browse to its absolute `.exe` path. Put each argument on its own line,
+  including exactly one standalone `{file}` line. Each line is passed literally:
+  do not add shell quoting or embed `{file}` in another argument. Spaces and empty
+  lines are preserved, and `{file}` becomes the original source path as one
+  argument. Shells and script hosts are not supported. Save persists the choice
+  in the same `runner-preferences.json` as Pin; Cancel changes nothing. Missing
+  files, invalid settings, and launch failures show errors rather than falling
+  back to a different editor. Only configure editors you trust.
+- **Versions** opens a resizable, modeless window.
+  You can keep using the preview while it is open. Under **Build with**, **WinAppSDK** selects
+  a release with its included WinUI; **WinUI** selects a WinUI SDK
+  version or full local `.nupkg` and uses its declared dependencies for the rest
+  of the stack. Both runtimes match the selected SDKs. For a compatibility repro,
+  turn on **Use a different runtime** and select either a **WinAppRuntime** release or
+  a **WinUI Runtime** package. A WinUI selection determines its companion
+  packages through NuGet dependencies, with no separate WinAppSDK or
+  WinAppRuntime version editor on that side. Then **Save and restart**.
+  Local package contents determine cache identity. Package sources are not watched.
 
-The **SDK / C# API** choice is separate from that native-runtime choice. Leave it
-matched for ordinary repros, choose a Windows App SDK API version for compatibility
-work, or choose **Bundled API (base)** to keep the base Runner's APIs.
+Clicking **Versions** again brings the existing window forward without resetting
+your draft. Build and runtime choices appear in a flat, vertically stacked form.
+**Save and
+restart** and **Close** stay available below the scrolling content.
+Closing with unsaved version changes asks before discarding them. The window
+closes when its preview closes, including during a successful restart.
+
+Suggestions list concrete versions, such as **1.0.0 (November 2021)**, and append
+**latest stable** to the newest stable release. Dates come from the package
+source's NuGet publication metadata. The Microsoft public package proxy reports
+when it ingested a package, not when that package was released; for this proxy,
+the host obtains the original publication dates from NuGet.org instead.
+Entries without a known original date omit it. If that lookup fails, versions
+remain available and the window reports that dates could not be checked.
+There is no separate Latest stable entry. A saved `latest` policy displays its
+resolved suggestion without silently pinning the source; selecting a version
+explicitly pins it. Loaded versions remain separate from proposed choices.
+You can type a version not in the suggestions or browse to a full local WinUI
+package. The prerelease suggestions filter does not change the host's
+`--prerelease` resolution policy.
+
+For ordinary repros, choose a WinAppSDK version and leave **Use a different runtime** off.
+Turn it on for a compatibility repro. Selecting WinAppRuntime
+uses its included WinUI; selecting WinUI Runtime uses that package's dependencies.
+Changing the build package family preserves an independent runtime selection.
+Switching package families retains each family's draft and does not prompt.
+Existing explicit mixed CLI/header choices remain visible as custom summaries,
+not editable companion versions or silently simplified selections. Replacing
+those choices with a simple family requires confirmation.
+Bundled SDK APIs and matching the SDK to a runtime remain advanced CLI choices.
+Bundled APIs cannot take a WinUI SDK override.
+The command-line section copies all four canonical version arguments, including
+explicit defaults so conflicting source headers cannot change their meaning.
+Package paths are quoted for PowerShell. Other launch options, such as payload
+and package identity, are unchanged.
 See [SDK/API and runtime](#sdkapi-and-runtime).
 
-Cancel, searching, filtering, and changing the radio choice do not save or restart.
-On Apply, the watching host uses the repro's `nuget.config` and prepares the
+Closing, searching, filtering, and changing selections do not save or restart.
+On Save and restart, the watching host uses the repro's `nuget.config` and prepares the
 pair before changing the source or stopping the old preview. It removes every
-leading `wasdk` and `winui` header and inserts exactly the selected one in the
-**original repro**, and writes the `sdk` choice (or removes it for `match`).
+leading SDK/runtime header, including legacy aliases, and writes all four
+choices into the **original repro**. `match` records a runtime that follows its
+SDK; `default` records the included WinUI SDK.
 Other comments/code, BOM and newline style stay intact.
 UTF-8 and BOM-marked UTF-16/UTF-32 are supported; undecodable files are rejected,
 not silently converted. If the source changed since that preview was sent,
 changes during preparation, or cannot be written, the operation fails with a
-retry message. Reopen Runtime after the saved file refreshes the preview.
+retry message. If the preview refreshes while Versions is open, the window marks
+its draft as out of date and disables saving it. **Reload choices** uses the latest
+preview's choices and asks before replacing an edited draft. It does not merge
+the old draft into the new source.
 Source commit uses a brief exclusive file lock; an editor may need to retry a save
 that happens at exactly that instant.
 
-Accepting a choice deliberately retires startup `--sdk`, `--wasdk`, and `--winui`
-overrides for that host session, so the new headers win on later saves too.
-Advanced command-line dual overrides still work on a new launch. Other options,
+Accepting a choice deliberately retires all four startup SDK/runtime overrides
+and their legacy aliases for that host session, so new headers win on later saves.
+Command-line overrides still work on a new launch. Other options,
 including payload and package identity, keep their existing semantics. The
 footer always reports the native WinUI DLL actually loaded, not a pending choice.
 
 Runtime changes need a live watching host and are disabled with `--no-watch`
-or after the host exits. Pin and Open in VS Code still work in a visible one-shot
-Runner. Toolbar errors have their own message area and log entries; they do not
+or after the host exits. Pin, Open, and Settings still work in a visible one-shot
+Runner. Pin and editor saves merge independently across Runner windows, so
+changing one does not erase another window's saved choice. Open and Settings
+read the latest saved editor preference. Toolbar errors have their own message area and log entries; they do not
 replace a repro's render error.
 
 ## Take it to another machine
@@ -208,20 +259,22 @@ For example, `dotnet run -- --help` shows the host's help; `dotnet run --help`
 shows the .NET SDK's help.
 
 Without a file, launch commands use `samples\hello.cs` relative to the executable,
-not the working directory. For example, `.\ReproStudio.exe --wasdk 2.2` opens the
+not the working directory. For example, `.\ReproStudio.exe --winappsdk 2.2` opens the
 default sample on that version. `--help`, `--list`, and `--doctor` remain
 standalone commands and do not launch a preview.
 
 | Option | What |
 |---|---|
-| `--sdk <version\|match\|base>` | Managed C# API/SDK selection. `match` (default) follows the runtime source; an explicit WASDK version selects its APIs; `base` keeps the bundled API surface. |
-| `--wasdk <version>` | WASDK version. Partial is fine (`2.2` picks the newest 2.2). Overrides the file header. |
-| `--winui <ver\|path>` | Override just the WinUI component: a version, or a local `.nupkg`. |
-| `--payload <dir>` | Copy every file in `<dir>` over the runner. The quick way to test a private build. `none` disables it. |
+| `--winappsdk <version\|latest\|from-winui\|match\|base>` | APIs to compile against. Default: `latest` stable SDK. `from-winui` uses the WinUI SDK package's dependency graph. An explicit version pins the SDK. Advanced: `match` follows the runtime; `base` retains bundled APIs. Legacy alias: `--sdk`. |
+| `--winui-sdk <ver\|path>` | WinUI SDK managed APIs: a published version or full local `.nupkg`. Default: inherit the selected WinAppSDK graph. Combine with `--winappsdk from-winui` to let this package choose the stack. |
+| `--winapp-runtime <version\|match\|latest\|from-winui>` | Native implementation. Default: `match` WinAppSDK. A version or `latest` selects it independently. `from-winui` uses the WinUI Runtime package's dependency graph. Partial versions are accepted. Legacy alias: `--wasdk`. |
+| `--winui-runtime <ver\|path\|match\|runtime>` | Native WinUI implementation. Default: `match` WinUI SDK. Use `runtime` for WinUI supplied by WinAppRuntime, or select a version/local `.nupkg`. Legacy alias: `--winui`. |
+| `--payload <path>` | Copy one native `.dll`, or the files in a directory, over the runner. A DLL path excludes sibling files. `none` disables it. |
 | `--packaged` / `--unpackaged` | Force package identity on or off. |
 | `--prerelease` | Include prerelease versions when resolving and listing. |
 | `--headless` | Cloak the Runner and save `ReproStudio.png` in the invoking working directory after each render. |
 | `--screenshot <path.png>` | Choose a screenshot path, relative to the invoking working directory. Also works without `--headless`. |
+| `--results <path.jsonl>` | Create a new incremental structured-results journal, relative to the invoking working directory. Existing files are not overwritten. |
 | `--timeout <seconds>` | Maximum time for rendering, `ProbeAsync`, and capture. Defaults to 60. |
 | `--no-watch` | Skip watching. A probe waits for completion and stops the Runner. An interactive visible repro remains open. |
 | `--provision-only` | Prepare the runner, then exit without launching. Warms the cache. |
@@ -233,7 +286,8 @@ Set `REPROSTUDIO_CACHE` to move downloads and provisioned runners off
 `%LOCALAPPDATA%`.
 
 While it's watching, saving the file pushes the change. Editing a *launch-time*
-header key (`sdk`, `wasdk`, `winui`, `payload`, `packaged`, `dpi`) re-provisions and relaunches
+header key (`winappsdk`, `winui-sdk`, `winapp-runtime`, `winui-runtime`,
+their legacy aliases, `payload`, `packaged`, `dpi`) re-provisions and relaunches
 instead. If the runner dies on its own, the console says so and prints whatever
 the runner appended to its crash log.
 
@@ -244,7 +298,7 @@ mode at a time, even with separate caches. A second host reports the conflict
 and falls back to unpackaged mode without replacing the first registration.
 
 Press **V** in the watching console to list WASDK versions without restarting
-the preview. Copy a listed version into the file's `// wasdk:` header and save.
+the preview. Copy a listed version into the file's `// winappsdk:` header and save.
 The shortcut uses that repro's NuGet configuration and the launch's
 `--prerelease` setting. Successful lookups are reused for the session.
 
@@ -254,46 +308,121 @@ does not stop the preview or prevent edits from being pushed.
 
 With redirected console input, use `.\ReproStudio.exe --list` in another
 terminal instead. Add `--prerelease` to include previews. Neither shortcut changes
-the repro file for you, and an explicit `--wasdk` argument still overrides its header.
+the repro file for you, and an explicit `--winappsdk` argument still overrides its header.
 
 ## SDK/API and runtime
 
-There are two versions to choose:
+There are four choices, arranged into two independent package graphs:
 
 | Choice | Controls |
 |---|---|
-| **SDK/API** | The managed APIs C# can compile against and the projections the Runner loads. |
-| **Runtime** | The native WASDK/WinUI implementation that executes those calls. |
+| **WinAppSDK** | The broader managed API graph C# compiles against and the Runner loads. |
+| **WinUI SDK** | WinUI managed API package: an optional override, or the root of the graph with `from-winui`. |
+| **WinAppRuntime** | The broader native implementation graph. |
+| **WinUI Runtime** | WinUI native override, or the root of the native graph with `from-winui`. |
 
-Normally they match. For example, this selects the experimental APIs and their
-matching native runtime:
+WinAppRuntime selects the WinAppSDK package version that supplies the native
+graph, not a DLL file version. The Runner also shows the loaded WinUI DLL version.
+
+Choose the SDK version. The runtimes match it automatically:
 
 ```powershell
-dotnet run -- my-repro.cs --wasdk 2.4.1-experimental --payload none
+dotnet run -- my-repro.cs --winappsdk 2.2.0 --payload none
 ```
+
+Or choose a WinUI SDK package and let its dependencies choose the SDK stack.
+Both runtimes use the same graph by default:
+
+```powershell
+dotnet run -- my-repro.cs --winappsdk from-winui --winui-sdk 2.2.1 --payload none
+dotnet run -- my-repro.cs --winappsdk from-winui --winui-sdk D:\build\private-winui.nupkg --payload none
+```
+
+This resolves the package's declared dependency ranges, not the latest
+WinAppSDK or a release with a similar version number. Some WinUI packages depend
+on individual SDK components without a `Microsoft.WindowsAppSDK` metapackage.
+Those selections are reported as a **component graph**, not a made-up
+WinAppSDK version. The complete graph supplies both managed APIs and matching
+native files. Independent WinUI Runtime selection can likewise start its own
+dependency graph without requiring an arbitrary WinAppRuntime anchor:
+
+```powershell
+dotnet run -- my-repro.cs --winappsdk 2.2.0 `
+    --winapp-runtime from-winui --winui-runtime D:\build\private-winui.nupkg --payload none
+```
+
+`from-winui` requires an explicit WinUI package on that side. Both dependency-led
+graphs honor the package's declared ranges, including upper bounds. They never
+silently use the bundled SDK or the latest WinAppSDK as a companion.
 
 For a compatibility repro, choose the API surface explicitly:
 
 ```powershell
-dotnet run -- my-repro.cs --sdk 2.4.1-experimental --wasdk 2.2.0 --payload none
+dotnet run -- my-repro.cs --winappsdk 2.2.0 --winapp-runtime 2.1.3 --winui-runtime runtime --payload none
 ```
 
-Or keep both choices in the file:
+Select the WinUI component versions independently too:
+
+```powershell
+dotnet run -- my-repro.cs --winappsdk 2.2.0 --winui-sdk 2.2.1 `
+    --winapp-runtime 2.1.3 --winui-runtime 2.1.0 --payload none
+```
+
+Or keep all four choices in the file:
 
 ```csharp
-// sdk:   2.4.1-experimental
-// wasdk: 2.2.0
+// winappsdk:      2.2.0
+// winui-sdk:      2.2.1
+// winapp-runtime: 2.1.3
+// winui-runtime:  2.1.0
 ```
 
-That second combination can **compile** newer members such as `Window.Width`,
-but calling an API absent from the older native runtime can still fail at
-runtime. With an older SDK and newer runtime, the opposite applies: an API absent
-from the chosen managed surface remains a compile error.
+The selected SDK determines which APIs **compile**. Calling an API absent from
+the older native runtime can still fail at runtime. With an older SDK and newer
+runtime, the opposite applies: an API absent from the chosen managed surface
+remains a compile error.
 
-`--sdk match` (or no `sdk` header) matches the selected runtime source, including
-a WinUI package selection. `--sdk base` explicitly uses the managed APIs shipped
+The defaults are `winappsdk: latest`, `winui-sdk: default`, and `match` for
+both runtimes. `--prerelease` includes previews when resolving `latest`.
+Changing the SDK also changes any runtime still set to `match`.
+Choosing a different WinAppRuntime does not change WinUI Runtime while the latter
+is set to `match`: it still follows WinUI SDK. Use `winui-runtime: runtime`
+to take both native implementations from the selected WinAppRuntime instead.
+
+The advanced `--winappsdk match` matches the selected runtime graph, including
+a WinUI Runtime package selection. A `--winui-sdk` override instead resolves a
+managed graph with that WinUI SDK package and the matched WinAppRuntime selection.
+An explicit WinAppSDK version follows its own graph unless WinUI SDK overrides it.
+If a standalone WinUI Runtime graph does not identify a WinAppRuntime
+metapackage, match plus a WinUI SDK override needs an explicit WinAppRuntime
+or WinAppSDK version. The host rejects the ambiguity instead of picking a base SDK.
+
+Both WinUI selectors accept published package versions or local `.nupkg` paths.
+For example, compile against a private WinUI build but keep the runtime stock:
+
+```powershell
+dotnet run -- my-repro.cs --winappsdk 2.2.0 --winui-sdk D:\build\private-winui.nupkg --winui-runtime runtime --payload none
+```
+
+Use `--winui-runtime` independently to run private native files instead. An
+explicit WinAppRuntime plus WinUI Runtime selects a combined native graph;
+using the advanced runtime-first `--winappsdk match` without WinAppRuntime lets
+the WinUI Runtime package's dependencies choose the stack.
+
+`--winappsdk base` explicitly uses the managed APIs shipped
 in `runner-base`, preserving the original native-only-overlay behavior. It is an
 escape hatch, not an automatic fallback after a failed SDK selection.
+Base cannot be combined with a WinUI SDK override. A WinUI SDK package must contain
+dependency metadata and executable managed projections; a shape-only native
+archive is not an SDK. Dependency ranges and the Runner's own API requirements
+can reject a combination before launch. Independent choices do not make every
+combination compatible.
+
+The canonical file headers use the same names as the flags. Existing `sdk`,
+`wasdk`, and `winui` headers remain aliases. If a header and its alias both appear,
+the first one wins. Relative WinUI package paths resolve next to the repro file.
+`winui-sdk: default` selects the included WinUI SDK.
+`winapp-runtime: default` and `winui-runtime: default` are aliases for `match`.
 
 These are **Windows App SDK/API** versions, not versions of the .NET SDK or C#
 language. Provisioning uses package assets; the target machine does not need
@@ -321,7 +450,7 @@ Read those before guessing which copy is running.
 
 | Symptom | What to check |
 |---|---|
-| A host option shows .NET help or behaves strangely | Put host arguments after `--`: `dotnet run -- samples\hello.cs --wasdk 2.2`. |
+| A host option shows .NET help or behaves strangely | Put host arguments after `--`: `dotnet run -- samples\hello.cs --winappsdk 2.2`. |
 | No preview, or a compile/XAML error | Keep the sample's class wrapper and `const string Xaml` literal. Read the error panel and printed Runner log. |
 | The Runner is missing or seems stale | From source, use `dotnet run` without `--no-build`. For a bundle, re-extract the complete archive. |
 | NuGet cannot be reached | Prepare the exact SDK/runtime pair online first. An unchanged cached pair can run offline; creating a new pair may need dependency-version lookups even if some packages are cached. |
@@ -416,9 +545,18 @@ This capture issue remains a separate follow-up.
 ## Test a private build: the payload folder
 
 Provisioning assembles the base Runner, selected managed SDK/API files, and
-selected native runtime. The payload folder adds one more copy on the end,
-so testing a private build of `Microsoft.ui.xaml.dll` is a matter of dropping the
-file somewhere and running:
+selected native runtime. A private payload adds one more copy on the end.
+Point directly at a rebuilt native DLL:
+
+```powershell
+.\ReproStudio.exe samples\hello.cs --payload D:\my-winui-build\Microsoft.ui.xaml.dll
+```
+
+Only that DLL is copied into the prepared runner's root folder, keeping its name.
+Other files in its source folder are not copied. This lets you select a DLL
+directly from a repository's build output.
+
+For multiple native files or resources, use a curated folder instead:
 
 ```powershell
 .\ReproStudio.exe samples\hello.cs --payload D:\my-winui-build
@@ -432,16 +570,18 @@ Three ways to point at one, in priority order:
 
 | How | Example |
 |---|---|
-| `--payload <dir>` | `--payload D:\my-winui-build` |
-| `// payload:` header | `// payload: ..\my-build` (relative to the repro file) |
+| `--payload <path>` | `--payload D:\my-winui-build\Microsoft.ui.xaml.dll` or `--payload D:\my-winui-build` |
+| `// payload:` header | `// payload: ..\my-build\Microsoft.ui.xaml.dll` or `// payload: ..\my-build` |
 | A `payload\` folder next to `ReproStudio.exe` | just run it |
 
 That last one is why the packed bundle ships an empty `payload\` folder. Copy a
 DLL in, run, and you are testing it. Nothing to configure.
 
-The folder is watched, so rebuilding the DLL and copying it in relaunches the
-repro on its own. Use `--payload none` to ignore the default folder for one run,
-which is how you get a stock comparison without moving files around.
+Relative DLL and folder paths are resolved against the repro file's directory.
+Payload sources are not watched. After rebuilding or copying a DLL,
+save the repro or launch it again to pick up the change. Use `--payload none`
+to ignore the default folder for one run, which is how you get a stock comparison
+without moving files around.
 
 A few things worth knowing:
 
@@ -451,27 +591,27 @@ A few things worth knowing:
 - `.txt` and `.md` files are ignored, so the folder can carry a README without
   that counting as content.
 - Managed DLLs, Runner application files and `resources.pri` are rejected.
-  Choose managed APIs with `--sdk`, not a loose-file overlay. Native compatibility
+  Choose managed APIs with `--winappsdk` or `--winui-sdk`, not a loose-file overlay. Native compatibility
   is still your responsibility; a bad binary can fail to load.
 
 **Always take a stock reading before you trust a payload reading.** If the
 private build changes nothing, that's worth knowing; if it changes everything,
 you want to be sure the harness itself was working.
 
-### `--payload` or `--winui`?
+### `--payload` or a WinUI package?
 
 Both put private bits in front of the runner. They solve different problems.
 
-| | `--payload <dir>` | `--winui <ver\|path.nupkg>` |
+| | `--payload <path>` | `--winui-sdk` / `--winui-runtime <ver\|path.nupkg>` |
 |---|---|---|
-| Input | Loose files | A version, or a built `.nupkg` |
+| Input | A native DLL or a folder of loose files | A version, or a built `.nupkg` |
 | Best for | One rebuilt DLL, iterating fast | A full WinUI build you want to keep and share |
-| Setup | Copy a file in | Build a nupkg first |
+| Setup | Select a built DLL or copy files into a folder | Build a nupkg first |
 | Granularity | Native files and resources, preserving subfolders | The WinUI component and its dependencies |
 | Knows what stack it needs | No | Yes, if the nupkg declares dependencies |
 
 For a tight edit-build-test loop, use `--payload`. To hand someone a bundle that
-runs a specific build, use `--winui`.
+runs a specific build, use `--winappsdk from-winui --winui-sdk <path.nupkg>`.
 
 ## Test a WinUI repo build
 
@@ -489,12 +629,13 @@ the Base, Foundation and InteractiveExperiences versions it was compiled against
 Point ReproStudio at it and it works out the rest:
 
 ```powershell
-.\ReproStudio.exe bug.cs --winui D:\winui\...\Microsoft.WindowsAppSDK.WinUI.3.9.9-mybuild.nupkg
+.\ReproStudio.exe bug.cs --winappsdk from-winui --winui-sdk D:\winui\...\Microsoft.WindowsAppSDK.WinUI.3.9.9-mybuild.nupkg
 ```
 
-No `--wasdk` is needed. The package's dependency ranges choose the rest of the
-stack. With the default `--sdk match`, its managed APIs and native files are
-prepared together. The host prints both selections and the managed WinUI version.
+No separate WinAppSDK or WinAppRuntime version is needed. The WinUI SDK package's
+dependency ranges choose the rest of the stack, and the default matching
+runtimes use those same packages. The host prints both selections and the managed
+WinUI version. In the Versions window, select **WinUI** under **Build with** and browse to the package.
 
 ### Why this matters
 
@@ -503,32 +644,34 @@ stack. A loose native overlay can then fail with `E_NOINTERFACE` or an
 `InvalidCastException`. Resolving the package's declared dependencies avoids
 guessing that stack. It does not guarantee that every private build is compatible.
 
-### Mixing both flags
+### Mixing runtime choices
 
-Pass `--wasdk` too and you get a middle ground:
+Pass both runtime flags and you get a middle ground:
 
 ```powershell
-.\ReproStudio.exe bug.cs --wasdk 2.2.0 --winui 2.3.0
+.\ReproStudio.exe bug.cs --winappsdk match --winapp-runtime 2.2.0 --winui-runtime 2.3.0
 ```
 
-The WASDK package supplies the broader stack, while the explicit WinUI package
-replaces its WinUI choice. Shared dependency ranges must all be satisfied,
-including upper bounds; conflicts are errors, not permission to silently use an
-incompatible version. `--sdk match` follows this combined graph. An explicit
-`--sdk <version>` still chooses the managed API graph independently.
+The WinAppRuntime package supplies the broader stack, while the explicit WinUI
+Runtime package replaces its WinUI choice. Shared dependency ranges must all be
+satisfied, including upper bounds; conflicts are errors, not permission to
+silently use an incompatible version. `--winappsdk match` follows this combined
+graph. An explicit `--winappsdk <version>` still chooses the managed API graph
+independently.
 
 ### Packages with no dependency metadata
 
 `tools\pack-local-winui.ps1` produces a shape-only nupkg. It has the right folder
 layout but no nuspec, so it cannot supply matched managed APIs or decide a stack.
-Supply both a native WASDK version and an API choice:
+Supply both a WinAppRuntime version and an API choice:
 
 ```powershell
-.\ReproStudio.exe bug.cs --wasdk 2.2.0 --sdk base --winui D:\private\shape-only.nupkg
+.\ReproStudio.exe bug.cs --winapp-runtime 2.2.0 --winappsdk base --winui-runtime D:\private\shape-only.nupkg
 ```
 
-Use an explicit `--sdk <version>` instead of `base` when newer APIs are needed.
+Use an explicit `--winappsdk <version>` instead of `base` when newer APIs are needed.
 The shape-only package remains a native overlay, not the source of those APIs.
+It cannot use `--winapp-runtime from-winui`, because it declares no dependencies.
 
 ### NuGet sources
 
@@ -554,7 +697,7 @@ and optional lifecycle methods:
 
 ```csharp
 // repro: My cool bug
-// wasdk: 2.2
+// winappsdk: 2.2
 
 class Repro
 {
@@ -567,10 +710,11 @@ class Repro
         </StackPanel>
         """;
 
-    static void Setup(ReproContext context)
+    static void Setup(FrameworkElement root, Window window)
     {
+        window.Title = "My cool bug";
         Log("Loaded from file.");
-        if (context.Root.FindName("HelloButton") is Button button)
+        if (root.FindName("HelloButton") is Button button)
         {
             button.Click += (s, e) => button.Content = "Clicked!";
         }
@@ -591,11 +735,12 @@ CLI exits:
 
 ```csharp
 static async Task ProbeAsync(
-    ReproContext context,
+    FrameworkElement root,
+    Window window,
     CancellationToken cancellationToken)
 {
     await Task.Delay(100, cancellationToken);
-    Log($"Final width: {context.Root.ActualWidth}");
+    Log($"Final width: {root.ActualWidth}");
 }
 ```
 
@@ -610,9 +755,72 @@ crashes, or reaches `--timeout`. The CLI then stops that Runner. A requested
 screenshot is captured after the probe completes. In watch mode, each save
 cancels the old request and runs the new probe in the same Runner.
 
-`ReproContext` exposes the parsed `Root`, host `Window`, UI `DispatcherQueue`,
-and correlated `RequestId`. Existing `Setup(FrameworkElement)`, `Setup(Window)`,
-and `Setup(FrameworkElement, Window)` signatures remain supported.
+Hooks receive the parsed XAML root and host Window directly. Use
+`root.DispatcherQueue` or `window.DispatcherQueue` for dispatching.
+`Setup(FrameworkElement)` and `Setup(Window)` also work when only one is needed,
+and `Setup()` works without parameters. There is no custom context type to learn.
+The hello sample includes commented examples of all three lifecycle hooks.
+
+### Report checks and observations
+
+Use `Log` with the reserved `@result` prefix followed by a JSON object. No new
+lifecycle parameter is needed:
+
+```csharp
+Log("""@result {"case":"restore","step":"geometry","passed":false,"details":"Width did not return to 800.","observations":{"width":780}}""");
+Log("""@result {"case":"restore","step":"later","observations":{"width":800,"state":"normal"}}""");
+```
+
+For values measured at runtime, use `System.Text.Json.JsonSerializer.Serialize`
+rather than building JSON with culture-dependent numbers or unescaped text.
+See [one-shot-probe.cs](../samples/one-shot-probe.cs).
+
+| Field | Contract |
+|---|---|
+| `case` | Required, nonblank string. Case names are case-sensitive. |
+| `step` | Optional nonblank string. |
+| `passed` | Optional JSON boolean. `false` records a failed check without stopping later checks. |
+| `details` | Optional string explaining the check. |
+| `observations` | Optional JSON object; values can be nested objects, arrays, numbers, strings, booleans, or null. |
+
+A record needs `passed`, `observations`, or both. Unknown top-level fields,
+duplicate JSON properties, invalid types, and malformed JSON are reporting errors. Catching such an error
+in your repro does not turn the run into a success. Ordinary `Log` messages
+remain text. A failed check makes the completed one-shot run return nonzero,
+even without an output file. Watch mode reports failures and continues watching.
+
+Structured records belong to the executing `Setup` or awaited `ProbeAsync` and
+tasks started within that execution context. They are not supported in
+`OnProcessLaunch`, unrelated UI callbacks, or detached tasks after completion
+or cancellation. Those calls fail explicitly instead of attaching to a later
+request. Normal text logging remains available in those callbacks.
+
+```powershell
+dotnet run -- samples\one-shot-probe.cs --no-watch --results results\probe.jsonl
+```
+
+`--results` creates a **new** UTF-8 JSONL file, not an append-to-existing or
+overwrite operation. It is optional and does not require screenshots or
+headless mode. Each save in watch mode gets a distinct request ID in the same
+journal. The host writes `start` and `complete` events; the Runner writes
+`runtime` metadata and each `result` as `Log` receives it. Each line includes
+its request ID and UTC timestamp. Metadata distinguishes the selected SDK/native
+pair from the native DLL versions actually loaded, and includes OS version/build
+and process architecture. A missing native module is reported as null.
+
+Completion includes check, observation, and distinct-case counts. A case fails
+if any of its checks fail; a later pass does not erase that failure.
+Observation-only cases are counted separately from passing cases.
+The host records failed or incomplete outcomes for crashes, timeouts,
+cancellation, and superseded requests. Already-written observations survive
+those outcomes. An interrupted partial JSONL tail is removed before the next
+write, with a `reportWarning` event; complete earlier records remain.
+
+Consumers must require a matching `complete` event with `completed: true` and
+`executionSucceeded: true`. Passing observations alone do not prove completion.
+If the host is also killed, a missing completion remains an incomplete run.
+Report validation or persistence errors are failures, not ordinary text or a
+successful fallback.
 
 **Only run repros you trust.** The Runner compiles and runs their C# with your
 permissions and no sandbox.
@@ -651,7 +859,7 @@ a helper or constant outside it does not trigger a relaunch.
 
 ### You don't have to type the whole WASDK version
 
-`wasdk: 1.7` is enough. It matches your text against the real version list by
+`winappsdk: 1.7` is enough. It matches your text against the real version list by
 dotted segments and picks the newest one that fits, so `1.7` finds
 `1.7.250401001`. An exact version skips the top-level version lookup. Preparing
 a new pair may still need feeds to resolve dependency ranges. For offline use,
