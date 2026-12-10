@@ -11,8 +11,6 @@
             ReproStudio.exe               <- run this
             runner-base\                  <- the prebuilt runner, copied per WASDK version
             samples\                      <- example repro files
-            probes\                       <- one-question platform checks, re-runnable
-            investigations\               <- per-bug harnesses
             ...
 
     Repro files come from the source tree, not locally edited build-output copies.
@@ -236,7 +234,7 @@ if ($sourceRoot.Equals($stageRoot, [StringComparison]::OrdinalIgnoreCase) -or
 Write-Host "Staging $stage..." -ForegroundColor Cyan
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-$contentFolders = @('samples', 'probes', 'investigations', 'docs')
+$contentFolders = @('samples', 'docs')
 $excludeDirectories = @('payload') + $contentFolders | ForEach-Object { Join-Path $cliOut $_ }
 Copy-Tree $cliOut $stage -ExcludeDirectories $excludeDirectories
 Set-Content -LiteralPath $packageMarker -Value 'Created by pack.ps1. This directory may be replaced by a later pack.' -Encoding ascii

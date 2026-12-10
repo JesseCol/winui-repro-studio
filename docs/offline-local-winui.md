@@ -172,11 +172,10 @@ delivered package-only bundle.
 
 ### Bundled ECITB repro and final archive
 
-The existing `investigations\ecitb-8948\ecitb-visual.cs` pins WASDK 2.3.1.
-The bundle has a separate `ecitb-local.cs` copy with that header replaced by
-`// sdk: match`. Its launch-hook log now uses the current name,
-`AlignTitleBarTopBorderBehavior`; the numeric change ID remains 8948.
-The source investigation and its existing edits were left unchanged.
+The source ECITB visual repro pins WASDK 2.3.1. The bundle has a separate
+`ecitb-local.cs` copy with that header replaced by `// sdk: match`. Its
+launch-hook log now uses the current name, `AlignTitleBarTopBorderBehavior`;
+the numeric change ID remains 8948. The source repro was left unchanged.
 
 `run-ecitb.cmd` selects this copy through the private-package launcher:
 

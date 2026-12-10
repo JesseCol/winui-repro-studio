@@ -840,13 +840,6 @@ successful fallback.
 **Only run repros you trust.** The Runner compiles and runs their C# with your
 permissions and no sandbox.
 
-Two more folders hold repro files with a job to do:
-
-| Folder | What's in it |
-|---|---|
-| [`probes/`](../probes/) | One-file checks that settle a single question about platform behaviour, each with its measured answer and the WASDK version it was taken against |
-| [`investigations/`](../investigations/) | Bigger measurement harnesses written to chase a specific bug, each with a write-up of what it found |
-
 ### Run code before XAML starts
 
 The console host recognizes one optional launch-time hook:
@@ -1012,8 +1005,6 @@ out\Debug\x64\
     runner-base\
         ReproStudio.Runner.exe
     samples\
-    probes\
-    investigations\
     payload\
 ```
 

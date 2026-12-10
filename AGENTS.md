@@ -51,7 +51,7 @@ dotnet build
 - `dotnet run` discovers the actual root host project. It builds the Runner as a
   build-only dependency, then starts the host. Pass host arguments after `--`.
   Do not let the Runner reference add WASDK assemblies/packages to the host.
-- Host source includes are explicit: samples, investigations, Runner source,
+- Host source includes are explicit: samples, Runner source,
   and old `bin`/`obj` files must never compile into the root host project.
 - The CLI builds directly into `out\<Configuration>\<Platform>\` and the
   Runner into its `runner-base\` subfolder. There is no separate assembly step.
@@ -93,8 +93,8 @@ Runs the normal Release build, copies the runnable output into
 to create a directly copyable `out\packages\issue-1234\` folder. Packing is
 only needed for distribution or offline bundles, not for the local build/run
 loop. It ships an empty payload folder even if the development output has
-private DLLs in its payload folder. Samples, probes, and investigations come
-from source, not editable build copies.
+private DLLs in its payload folder. Samples and docs come from source, not
+editable build copies.
 
 ## Testing a private WASDK build
 
@@ -127,12 +127,12 @@ colour". Some hard-won rules:
   run that reported success.
 - **On a VM, check the session is actually rendering.** A Hyper-V enhanced
   session whose client detached reports Active in `qwinsta`, runs `dwm`, and
-  draws nothing. Fix: `tscon 1 /dest:console` as SYSTEM. Details in
-  `investigations\ecitb-8948\README.md`.
+  draws nothing. Fix: `tscon 1 /dest:console` as SYSTEM.
 - **Screen capture, not `PrintWindow`,** for anything involving DWM frame
   composition. `PrintWindow` does not run it.
 
-Harnesses and their findings go in `investigations\<bug>\`, not `samples\`.
+Keep bug-specific harnesses and their findings out of this repo. `samples\` is
+for small teaching examples.
 
 ## Writing a repro file
 

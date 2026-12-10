@@ -101,7 +101,7 @@ interactive repros remain simple.
 
 I got this from an agent:
 
-I deliberately avoided ReproStudio's normal screenshot path because its RS5 fallback can capture only XAML content, missing the native frame. The snippet is at `D:\winui-repro-studio\investigations\borderless-top-row\borderless-visual.cs`
+I deliberately avoided ReproStudio's normal screenshot path because its RS5 fallback can capture only XAML content, missing the native frame.
 
 Might be nice if we screenshot can grab the native frame.  Maybe repro-studio itself could expose an API that lets the app do a snapshot?  then if something is timing dependent the app could work that out.
 

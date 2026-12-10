@@ -190,9 +190,3 @@ duplicates. Saving the source regenerates the bindings live. Generator warnings/
 appear as **CsWin32 generation failed**; diagnostics mentioning `NativeMethods.txt`
 use the merged request-list line numbers. Handwritten `[DllImport]` still works.
 Use `--payload none` with either command above to ignore private runtime payloads.
-
-## Investigation harnesses
-
-`samples\` holds small teaching examples. Larger measurement harnesses written to
-chase a specific bug live in [`investigations/`](../investigations/) instead, with
-a write-up of what they found.
