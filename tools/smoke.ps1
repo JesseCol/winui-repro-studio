@@ -688,6 +688,79 @@ try {
             }
         }
 
+        $null = Run-Case 'CsWin32 detects headerless PInvoke references' {
+            $fixture = Join-Path $workspace 'cswin32 headerless.cs'
+            Write-Fixture $fixture '#2266CC' 'Automatic Win32 request'
+            $source = [IO.File]::ReadAllText($fixture).Replace(
+                'Log("Smoke fixture loaded.");', 'Log(Windows.Win32.PInvoke.GetCurrentProcessId().ToString());')
+            [IO.File]::WriteAllText($fixture, $source)
+            $null = Run-OneShot 'cswin32-headerless' $exe @($fixture)
+        }
+
+        $null = Run-Case 'CsWin32 generates explicit enums alongside inferred APIs' {
+            $null = Run-OneShot 'cswin32-automatic' $exe @((Join-Path $repo 'samples\cswin32.cs'))
+        }
+
+        $null = Run-Case 'CsWin32 merges headers and qualified method references' {
+            $fixture = Join-Path $workspace 'cswin32 merged.cs'
+            $source = "// win32: FILETIME`n// win32: FILETIME`n" +
+                [IO.File]::ReadAllText((Join-Path $repo 'samples\cswin32.cs'))
+            $source = $source.Replace('PInvoke.GetWindowRect', 'Windows . Win32 . PInvoke . GetWindowRect')
+            $source = $source.Replace('uint dpi = PInvoke.GetDpiForWindow(hwnd);', @'
+            Func<HWND, uint> getDpi = global::Windows.Win32.PInvoke.GetDpiForWindow;
+            uint dpi = getDpi(hwnd);
+            Log(typeof(Windows.Win32.Foundation.FILETIME).Name);
+'@)
+            [IO.File]::WriteAllText($fixture, $source)
+            $null = Run-OneShot 'cswin32-merged' $exe @($fixture)
+        }
+
+        $null = Run-Case 'CsWin32 preserves explicit headers for aliases' {
+            $fixture = Join-Path $workspace 'cswin32 explicit.cs'
+            $source = "// win32: GetWindowRect, GetDpiForWindow`n" +
+                [IO.File]::ReadAllText((Join-Path $repo 'samples\cswin32.cs'))
+            $source = $source.Replace('PInvoke.', 'Native.').Replace(
+                'using Windows.Win32;', 'using Native = Windows.Win32.PInvoke;')
+            [IO.File]::WriteAllText($fixture, $source)
+            $null = Run-OneShot 'cswin32-explicit' $exe @($fixture)
+        }
+
+        $null = Run-Case 'CsWin32 ignores comments strings and inactive code' {
+            $fixture = Join-Path $workspace 'cswin32 ignored.cs'
+            Write-Fixture $fixture '#2266CC' 'No Win32 requests'
+            $source = [IO.File]::ReadAllText($fixture).Replace('Log("Smoke fixture loaded.");', @'
+Log("PInvoke.NotAWin32Api");
+Log("""Windows.Win32.PInvoke.NotAWin32Api""");
+Log($"{1} PInvoke.NotAWin32Api");
+/* PInvoke.NotAWin32Api(); */
+// win32: NotAWin32Api
+#if false
+PInvoke.NotAWin32Api();
+#endif
+Log("Active code.");
+'@)
+            [IO.File]::WriteAllText($fixture, $source)
+            $null = Run-OneShot 'cswin32-ignored' $exe @($fixture)
+        }
+
+        $null = Run-Case 'CsWin32 reports unknown inferred APIs' {
+            $fixture = Join-Path $workspace 'cswin32 unknown.cs'
+            Write-Fixture $fixture '#2266CC' 'Unknown Win32 request'
+            $source = [IO.File]::ReadAllText($fixture).Replace(
+                'Log("Smoke fixture loaded.");', 'PInvoke.NotAWin32Api();')
+            [IO.File]::WriteAllText($fixture, $source)
+            $run = Start-Logged 'cswin32-unknown' $exe (@($fixture) + $stock +
+                @('--no-watch', '--screenshot', (Join-Path $workspace 'cswin32 unknown.png')))
+            Wait-Exit $run -Expected 1
+            $match = Get-Result $run
+            Assert ($null -ne $match -and -not $match.Result.renderSucceeded) `
+                'An unknown inferred Win32 API must fail rendering.'
+            $log = Read-Log $run
+            Assert ($log -match 'CsWin32 generation failed' -and $log -match 'NotAWin32Api') `
+                'CLI did not surface the inferred API generation diagnostic.'
+            Assert-NoRunner
+        }
+
         $null = Run-Case 'probe completion stops visible Runner' {
             $fixture = Join-Path $workspace 'probe success.cs'
             Write-ProbeFixture $fixture

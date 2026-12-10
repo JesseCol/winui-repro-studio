@@ -1,11 +1,12 @@
 // repro: Generated Win32 bindings with CsWin32
 // winappsdk: 2.2.0
-// win32: GetWindowRect, GetDpiForWindow
+// win32: SHOW_WINDOW_CMD
 
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 class Repro
 {
@@ -28,6 +29,8 @@ class Repro
         var result = (TextBlock)root.FindName("Result");
         IntPtr handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
         var hwnd = new HWND(handle);
+
+        Log(SHOW_WINDOW_CMD.SW_HIDE.ToString());
 
         void Refresh()
         {

@@ -929,18 +929,45 @@ class Repro
 A fuller example, calling `DwmExtendFrameIntoClientArea`, is in
 [`samples/pinvoke.cs`](../samples/pinvoke.cs).
 
-For generated bindings instead, put this before the first `using` or class:
+For generated bindings instead, reference the APIs through `PInvoke`:
 
 ```csharp
-// win32: GetWindowRect, GetDpiForWindow
+using Windows.Win32;
+using Windows.Win32.Foundation;
+
+// Inside Setup:
+var hwnd = new HWND(WinRT.Interop.WindowNative.GetWindowHandle(window));
+bool success = PInvoke.GetWindowRect(hwnd, out RECT rect);
 ```
 
-CsWin32 generates `Windows.Win32.PInvoke` and its supporting types directly in
-the snippet assembly. Add `using Windows.Win32;` and, for `HWND`/`RECT`,
-`using Windows.Win32.Foundation;`. The Runner supplies `NativeMethods.txt` in
-memory; no per-repro project or on-disk API list is necessary. Repeated headers
-merge comma-separated names, and changes regenerate on save. Unknown names and
-generator warnings/errors fail visibly. Only the leading comment header is read.
+The Runner detects `PInvoke.GetWindowRect` and generates that API and its supporting
+types with CsWin32 directly in the snippet assembly. Fully qualified
+`Windows.Win32.PInvoke` and `global::Windows.Win32.PInvoke` references also work.
+Comments, string contents and inactive `#if` code do not trigger generation.
+The scan assumes these `PInvoke` references mean CsWin32, not a user-defined type.
+
+Use an optional leading `// win32: RECT, GetWindowRect` header for standalone
+types/constants or calls through aliases or `using static`, which are not inferred.
+Repeated headers merge comma-separated names with detected references, and changes
+regenerate on save. Unknown names and generator warnings/errors fail visibly.
+Only the leading comment block is read for explicit headers.
+
+CsWin32 puts some Win32 constants in enums, not on `PInvoke`. To use `SW_HIDE`
+on its own, request `SHOW_WINDOW_CMD` in the leading header and use the enum member:
+
+```csharp
+// win32: SHOW_WINDOW_CMD
+using Windows.Win32.UI.WindowsAndMessaging;
+
+// Inside Setup:
+Log(SHOW_WINDOW_CMD.SW_HIDE.ToString());
+```
+
+`PInvoke.SW_HIDE` fails with CsWin32 diagnostic `PInvoke004`, which names the enum
+to request.
+
+The Runner supplies `NativeMethods.txt` in memory; no per-repro project or on-disk
+API list is necessary.
 The generator, dependencies and Win32 metadata ship with the Runner, so generation
 does not need an SDK, NuGet cache or network (WASDK provisioning still may).
 Generated code supports unsafe declarations and targets the Runner's x64, x86

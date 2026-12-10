@@ -451,13 +451,19 @@ with Roslyn (`Microsoft.CodeAnalysis.CSharp`) in `RoslynCompiler.Compile`:
   `AssemblyLoadContext`. Each edit requests unloading of the previous context;
   collection can finish once nothing still holds its types, objects, or delegates.
 
-When the leading comment header contains `// win32:`, `Win32Generator` merges
-the comma-separated requests into an in-memory `NativeMethods.txt`. A fresh
+`Win32Generator` walks the snippet's Roslyn syntax tree for `PInvoke.Name`
+member references, including `Windows.Win32.PInvoke` and its `global::` form.
+Names need not resolve yet: these references are assumed to mean CsWin32.
+Comments, string contents and inactive preprocessor branches are not
+member-access syntax. Aliases and `using static` calls need an explicit header.
+Leading `// win32:` headers remain supported for
+explicit API, type or constant requests. Detected names append to those requests,
+ignoring exact duplicates, in an in-memory `NativeMethods.txt`. A fresh
 `CSharpGeneratorDriver` runs CsWin32 before emit, adding bindings and recursively
 required declarations to that same compilation. Nothing is generated into the
-Runner assembly or shared between snippet assemblies. Without a request the
-generator is not loaded or run. No IPC changes are needed: the existing C# field
-preserves the complete source, including headers.
+Runner assembly or shared between snippet assemblies. Without an explicit or
+inferred request the generator is not loaded or run. No IPC changes are needed:
+the existing C# field preserves the complete source, including headers.
 
 The Runner references the pinned package's Roslyn 5 generator as a copy-local
 runtime library, not a build-time analyzer. Its non-framework dependencies

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
@@ -16,7 +17,7 @@ internal static class Win32Generator
         @"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z",
         RegexOptions.CultureInvariant);
 
-    public static IReadOnlyList<string> ReadRequests(string source)
+    public static IReadOnlyList<string> ReadRequests(string source, SyntaxTree syntaxTree)
     {
         var requests = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -63,8 +64,40 @@ internal static class Win32Generator
             }
         }
 
+        foreach (var member in syntaxTree.GetRoot().DescendantNodes()
+            .OfType<MemberAccessExpressionSyntax>())
+        {
+            if (!IsPInvoke(member.Expression) || member.Name.Identifier.IsMissing)
+            {
+                continue;
+            }
+
+            string name = member.Name.Identifier.ValueText;
+            if (seen.Add(name))
+            {
+                requests.Add(name);
+            }
+        }
+
         return requests;
     }
+
+    private static bool IsPInvoke(ExpressionSyntax expression) => expression is
+        IdentifierNameSyntax { Identifier.ValueText: "PInvoke" } or
+        MemberAccessExpressionSyntax
+        {
+            Name.Identifier.ValueText: "PInvoke",
+            Expression: MemberAccessExpressionSyntax
+            {
+                Name.Identifier.ValueText: "Win32",
+                Expression: IdentifierNameSyntax { Identifier.ValueText: "Windows" } or
+                    AliasQualifiedNameSyntax
+                    {
+                        Alias.Identifier.ValueText: "global",
+                        Name.Identifier.ValueText: "Windows",
+                    },
+            },
+        };
 
     // Keep generator loading outside the ordinary snippet path, including JIT inlining.
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -32,7 +32,7 @@ the pinned teaching examples use WASDK 2.x.
 | [fullscreen-startup.cs](fullscreen-startup.cs) | A new WinUI window with the AppWindow FullScreen presenter set before its first `Activate()`. Escape or the close button returns to the preview. |
 | [full-header.cs](full-header.cs) | Launch and display headers, annotated. Good starting point for a new repro. |
 | [pinvoke.cs](pinvoke.cs) | Your own `using` directives and `[DllImport]`. Gets the HWND and calls into `dwmapi`. |
-| [cswin32.cs](cswin32.cs) | `// win32:` generates bindings with CsWin32. Reads the window rectangle and DPI. |
+| [cswin32.cs](cswin32.cs) | `PInvoke` references automatically generate CsWin32 bindings. Reads the window rectangle and DPI. |
 
 Start with **hello**, then **counter** to see state and events. Use **cswin32**
 for generated interop, or **pinvoke** when you want to supply the declarations
@@ -66,7 +66,7 @@ but it makes the completed one-shot run return nonzero.
 // flow:       LeftToRight     <- LeftToRight | RightToLeft
 // dpi:        100             <- 100 to 400
 // background: #202020         <- stage colour behind your XAML
-// win32:      GetWindowRect, GetDpiForWindow  <- generate Win32 bindings
+// win32:      RECT            <- optional extra Win32 API, type or constant requests
 
 class Repro
 {
@@ -163,18 +163,30 @@ dotnet run -- samples\cswin32.cs
 .\ReproStudio.exe samples\cswin32.cs
 ```
 
-Put `// win32: GetWindowRect, GetDpiForWindow` in the leading comment header,
-before any `using` or class. Names are case-sensitive and comma-separated;
+Write `PInvoke.GetWindowRect(...)` with `using Windows.Win32;` and the runner
+automatically requests `GetWindowRect` from CsWin32. Fully qualified
+`Windows.Win32.PInvoke` and `global::Windows.Win32.PInvoke` references also work.
+Comments, string contents and inactive `#if` code do not trigger generation.
+The scan assumes these `PInvoke` references mean CsWin32. Names are case-sensitive.
+
+For standalone types/constants or calls through aliases or `using static`, add
+an explicit header such as `// win32: RECT, GetWindowRect` before any `using`
+or class. Header names are case-sensitive and comma-separated;
 whitespace is ignored. Repeated `win32` headers append names, ignoring exact
 duplicates. Blank lines and other `//` comments may separate headers. The first
 nonblank, non-`//` line ends the header; strings and later comments are not scanned.
 Empty entries and invalid/unknown names fail visibly rather than being ignored.
 
+Some constants belong to enums, not `PInvoke`. For `SW_HIDE`, request
+`// win32: SHOW_WINDOW_CMD` and use
+`Windows.Win32.UI.WindowsAndMessaging.SHOW_WINDOW_CMD.SW_HIDE`, as the sample does.
+
 The runner supplies an in-memory `NativeMethods.txt` and generates
 `Windows.Win32.PInvoke` plus supporting types (for example,
 `Windows.Win32.Foundation.HWND` and `RECT`) in your snippet assembly. No extra
 files, SDK, NuGet cache or network are needed for generation; WASDK provisioning
-is separate. Saving the API list regenerates it live. Generator warnings/errors
+is separate. Explicit requests and detected references merge, ignoring exact
+duplicates. Saving the source regenerates the bindings live. Generator warnings/errors
 appear as **CsWin32 generation failed**; diagnostics mentioning `NativeMethods.txt`
 use the merged request-list line numbers. Handwritten `[DllImport]` still works.
 Use `--payload none` with either command above to ignore private runtime payloads.

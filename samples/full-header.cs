@@ -12,7 +12,7 @@
 
 // Launch and display headers, with a note on each. Copy this file as a starting
 // point for a new repro and delete the lines you don't need - every key is
-// optional, and order doesn't matter. For the win32 header, see cswin32.cs.
+// optional, and order doesn't matter. For automatic Win32 bindings, see cswin32.cs.
 //
 //   repro       Friendly name. Shows up in the runner's title bar.
 //   winappsdk   APIs to compile against: a package version or latest (default).

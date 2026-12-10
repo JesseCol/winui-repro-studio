@@ -91,7 +91,7 @@ public sealed class RoslynCompiler
         Compilation output = compilation;
         try
         {
-            IReadOnlyList<string> requests = Win32Generator.ReadRequests(csharp);
+            IReadOnlyList<string> requests = Win32Generator.ReadRequests(csharp, tree);
             if (requests.Count > 0)
             {
                 output = Win32Generator.Generate(compilation, parseOptions, requests, out var diagnostics);
