@@ -1,4 +1,7 @@
 using System;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -20,8 +23,23 @@ public static class Program
     [STAThread]
     private static void Main()
     {
-        WinRT.ComWrappersSupport.InitializeComWrappers();
         string[] commandLine = Environment.GetCommandLineArgs();
+        if (HasArgument(commandLine, "--wait-for-debugger"))
+        {
+            while (!Debugger.IsAttached && !IsDebuggerPresent())
+            {
+                Thread.Sleep(100);
+            }
+        }
+
+        Run(commandLine);
+    }
+
+    // Keep WinUI and COM initialization out of the entry point's JIT until a debugger attaches.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Run(string[] commandLine)
+    {
+        WinRT.ComWrappersSupport.InitializeComWrappers();
         if (!App.TryParseCaptureOptions(commandLine, out bool isHeadless, out string? screenshotPath, out string? error))
         {
             CrashLog.Log("Runner arguments: " + error);
@@ -58,6 +76,10 @@ public static class Program
 
     private static bool HasArgument(string[] args, string value) =>
         args.Any(arg => string.Equals(arg, value, StringComparison.OrdinalIgnoreCase));
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsDebuggerPresent();
 }
 
 /// <summary>

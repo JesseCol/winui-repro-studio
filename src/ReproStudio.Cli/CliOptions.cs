@@ -44,8 +44,11 @@ public sealed class CliOptions
     /// <summary>New JSONL output file, relative to the invoking working directory.</summary>
     public string? Results { get; private set; }
 
-    /// <summary>Maximum seconds to wait for a Runner request to finish.</summary>
-    public int TimeoutSeconds { get; private set; } = 60;
+    /// <summary>Optional maximum seconds to wait for a Runner request to finish.</summary>
+    public int? TimeoutSeconds { get; private set; }
+
+    /// <summary>Wait for a debugger before Runner initialization, with request timeouts disabled.</summary>
+    public bool WaitForDebugger { get; private set; }
 
     /// <summary>Prepare the runner but do not launch it, then exit.</summary>
     public bool ProvisionOnly { get; private set; }
@@ -121,7 +124,11 @@ public sealed class CliOptions
                               Includes runtime metadata and per-request completion.
                               Creates a new file; never overwrites existing output.
           --timeout <seconds> Maximum time for rendering, ProbeAsync, and capture.
-                              Default: 60. The CLI stops an unresponsive Runner.
+                              No timeout by default. Only stops the Runner when set.
+                              Ignored with --wait-for-debugger.
+          --wait-for-debugger Wait for a managed or native debugger before Runner
+                              initialization. Prints the PID to attach to on each launch.
+                              Disables request timeouts, including while at breakpoints.
           --no-watch          Launch and exit, instead of watching the file for saves.
                               ProbeAsync runs to completion, then the runner stops.
                               With --headless, wait for the screenshot and stop the runner.
@@ -176,6 +183,7 @@ public sealed class CliOptions
           ReproStudio bug.cs --winappsdk from-winui --winui-sdk C:\builds\private-winui.nupkg
           ReproStudio bug.cs --winappsdk 2.2 --winapp-runtime 2.1 --winui-runtime runtime
           ReproStudio bug.cs --winappsdk 2.2 --packaged
+          ReproStudio bug.cs --wait-for-debugger
           ReproStudio bug.cs --headless --no-watch
           ReproStudio bug.cs --headless --screenshot captures\bug.png
           ReproStudio bug.cs --winui-runtime C:\builds\Microsoft.WindowsAppSDK.WinUI.3.0.0.nupkg
@@ -219,6 +227,9 @@ public sealed class CliOptions
                     break;
                 case "--headless":
                     options.Headless = true;
+                    break;
+                case "--wait-for-debugger":
+                    options.WaitForDebugger = true;
                     break;
                 case "--screenshot":
                     if (!TryTakeValue(args, ref i, out string? screenshot, out error))

@@ -88,7 +88,8 @@ public sealed class RunnerHost : IDisposable
         bool packaged,
         bool runProcessLaunch = false,
         bool headless = false,
-        string? screenshotPath = null)
+        string? screenshotPath = null,
+        bool waitForDebugger = false)
     {
         ArgumentNullException.ThrowIfNull(exePath);
 
@@ -98,7 +99,7 @@ public sealed class RunnerHost : IDisposable
             return new LaunchResult(false, string.Empty);
         }
 
-        List<string> args = BuildArgs(bounds, runProcessLaunch, headless, screenshotPath);
+        List<string> args = BuildArgs(bounds, runProcessLaunch, headless, screenshotPath, waitForDebugger);
 
         if (packaged)
         {
@@ -182,9 +183,15 @@ public sealed class RunnerHost : IDisposable
         (int X, int Y, int Width, int Height)? bounds,
         bool runProcessLaunch,
         bool headless,
-        string? screenshotPath)
+        string? screenshotPath,
+        bool waitForDebugger)
     {
         var args = new List<string> { "--request", _requestPath };
+        if (waitForDebugger)
+        {
+            args.Add("--wait-for-debugger");
+        }
+
         if (runProcessLaunch)
         {
             args.Add("--run-process-launch");

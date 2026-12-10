@@ -512,10 +512,11 @@ readiness point does not promise compositor presentation. A requested screenshot
 uses its stronger composition/capture synchronization after probe completion.
 
 New requests cancel the previous request token and execution is serialized, so
-two snippet assemblies do not mutate the same Window concurrently. The CLI owns
-the hard `--timeout`; if a probe blocks the UI thread or ignores cancellation,
-the CLI stops the Runner. In watch mode, a timeout retires the Runner and the
-next save launches a fresh one.
+two snippet assemblies do not mutate the same Window concurrently. Requests have
+no timeout by default, so pausing in a debugger does not kill the Runner.
+An explicit `--timeout` sets a hard host deadline; if a probe blocks the UI thread
+or ignores cancellation, the CLI stops the Runner at that deadline. In watch
+mode, a timeout retires the Runner and the next save launches a fresh one.
 
 Any failure is tagged by phase (`xaml`, `csharp-compile`, `contract`, `setup`,
 `load`, `probe`, `capture`, or `runtime`), shown

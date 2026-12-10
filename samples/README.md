@@ -129,7 +129,8 @@ static async Task ProbeAsync(
 ```
 
 Its presence selects probe behavior. With `--no-watch`, the CLI waits for the
-task, reports exceptions or timeout, then stops the Runner. In watch mode, the
+task, reports exceptions or an explicit `--timeout`, then stops the Runner.
+Requests have no timeout by default. In watch mode, the
 Runner stays open and runs the probe again after each save. A requested screenshot
 is taken after successful probe completion.
 

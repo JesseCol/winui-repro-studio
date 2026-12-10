@@ -27,7 +27,7 @@ internal sealed partial class ReproSession : IDisposable
     private readonly string _filePath;
     private readonly string? _screenshotPath;
     private readonly string? _resultsPath;
-    private readonly TimeSpan _executionTimeout;
+    private readonly long? _executionTimeoutMilliseconds;
 
     private readonly RunnerProvisioner _provisioner;
     private readonly RunnerHost _host;
@@ -66,7 +66,7 @@ internal sealed partial class ReproSession : IDisposable
     private string _requestSourceText = string.Empty;
     private Guid _reportedResult;
     private Guid _timedOutResult;
-    private long _requestDeadline;
+    private long? _requestDeadline;
     private bool _leaveRunnerRunning;
     private bool _reportingFailed;
     private readonly List<Guid> _retiredRequests = [];
@@ -84,7 +84,7 @@ internal sealed partial class ReproSession : IDisposable
         _screenshotPath = options.Screenshot is { } screenshot
             ? Path.GetFullPath(screenshot)
             : options.Headless ? Path.GetFullPath("ReproStudio.png") : null;
-        _executionTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+        _executionTimeoutMilliseconds = options.WaitForDebugger ? null : options.TimeoutSeconds * 1000L;
         _resultsPath = options.Results is { } results ? Path.GetFullPath(results) : null;
 
         // A nuget.config next to the repro file is honoured, so a repro can travel with
@@ -291,8 +291,8 @@ internal sealed partial class ReproSession : IDisposable
 
     private async Task<RunnerResult?> WaitForResultAsync()
     {
-        long deadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
-        while (Environment.TickCount64 < deadline)
+        long? deadline = Environment.TickCount64 + _executionTimeoutMilliseconds;
+        while (deadline is null || Environment.TickCount64 < deadline.Value)
         {
             _ct.ThrowIfCancellationRequested();
             if (ReadCurrentResult() is { } result)
@@ -530,7 +530,7 @@ internal sealed partial class ReproSession : IDisposable
                 Log.Error("Could not publish the render request: " + ex.Message);
                 return false;
             }
-            _requestDeadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
+            _requestDeadline = Environment.TickCount64 + _executionTimeoutMilliseconds;
             Log.Event("pushed" + (parsed.Title is { Length: > 0 } t ? "  " + t : string.Empty));
             return true;
         }
@@ -692,7 +692,8 @@ internal sealed partial class ReproSession : IDisposable
                 plan.Packaged,
                 runProcessLaunch: plan.ProcessLaunchKey.Length > 0,
                 headless: _options.Headless,
-                screenshotPath: _screenshotPath)
+                screenshotPath: _screenshotPath,
+                waitForDebugger: _options.WaitForDebugger)
             .ConfigureAwait(false);
         if (!result.Launched)
         {
@@ -713,7 +714,7 @@ internal sealed partial class ReproSession : IDisposable
 
         _running = plan;
         _runningPair = snippet.Pair;
-        _requestDeadline = Environment.TickCount64 + (long)_executionTimeout.TotalMilliseconds;
+        _requestDeadline = Environment.TickCount64 + _executionTimeoutMilliseconds;
 
         string mode = result.ModeNote.Trim();
         if (firstRun)
@@ -723,7 +724,13 @@ internal sealed partial class ReproSession : IDisposable
         else
         {
             Log.Event("running " + plan.Describe(includePackageIdentity: false)
-                + (mode.Length == 0 ? string.Empty : " " + mode));
+                + (mode.Length == 0 ? string.Empty : " " + mode) + ", pid " + _host.ProcessId);
+        }
+
+        if (_options.WaitForDebugger)
+        {
+            Log.Detail($"Attach a managed or native debugger to Runner PID {_host.ProcessId}, then continue execution.");
+            Log.Detail("The Runner waits before initialization. Request timeouts are disabled. Ctrl+C to stop.");
         }
 
         return true;
@@ -1108,8 +1115,8 @@ internal sealed partial class ReproSession : IDisposable
                         {
                             ReportResult(result);
                         }
-                        else if (_running is not null && _host.ProcessId is not null
-                            && now >= _requestDeadline && _timedOutResult != _requestId)
+                        else if (_requestDeadline is { } deadline && _running is not null && _host.ProcessId is not null
+                            && now >= deadline && _timedOutResult != _requestId)
                         {
                             _timedOutResult = _requestId;
                             Log.Error(

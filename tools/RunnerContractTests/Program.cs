@@ -1,5 +1,6 @@
 using System.Text;
 using ReproStudio.Shared;
+using ReproStudio_Cli;
 using ReproStudio_Runner.Services;
 using ReproStudio.Tests;
 
@@ -9,6 +10,15 @@ Directory.CreateDirectory(folder);
 int passed = 0;
 try
 {
+    Assert(CliOptions.TryParse([], out var options, out _) && !options.WaitForDebugger
+            && options.TimeoutSeconds is null,
+        "normal launches do not wait for a debugger or impose a request timeout");
+    Assert(CliOptions.TryParse(["--timeout", "60"], out options, out _) && options.TimeoutSeconds == 60,
+        "request timeouts remain available when explicitly requested");
+    Assert(CliOptions.TryParse(["--WAIT-FOR-DEBUGGER", "repro.cs", "--no-watch", "--timeout", "1"],
+            out options, out _) && options.WaitForDebugger && !options.Watch
+            && options.File == "repro.cs" && options.TimeoutSeconds == 1,
+        "debugger flag takes no value and composes with one-shot timeout options");
     LifecycleTemplateChecks.Run(Assert);
     PayloadChecks.Run(folder, Assert);
     await ProbeReportingChecks.RunAsync(folder, Assert);

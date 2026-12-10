@@ -636,6 +636,58 @@ try {
                 'Headless completion incorrectly claimed that the Runner was left running.'
         }
 
+        $null = Run-Case 'wait for debugger before initialization' {
+            $fixture = Join-Path $workspace 'debugger wait.cs'
+            $marker = Join-Path $workspace 'debugger launch hook.txt'
+            Write-Fixture $fixture '#2266CC' 'Debugger wait'
+            $source = [IO.File]::ReadAllText($fixture).Replace('    static void Setup', @"
+    static void OnProcessLaunch() { System.IO.File.WriteAllText(@"$marker", "launched"); }
+    static void Setup
+"@)
+            [IO.File]::WriteAllText($fixture, $source)
+            foreach ($watch in @($false, $true)) {
+                $name = if ($watch) { 'debugger-watch' } else { 'debugger-one-shot' }
+                $png = Join-Path $workspace "$name.png"
+                $arguments = @($fixture) + $stock + @('--wait-for-debugger', '--timeout', '1',
+                    '--screenshot', $png)
+                if (-not $watch) { $arguments += '--no-watch' }
+                $run = Start-Logged $name $exe $arguments
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $log = Read-Log $run
+                    $pidMatch = [regex]::Match($log, 'Attach a managed or native debugger to Runner PID (\d+)')
+                    if ($pidMatch.Success) { break }
+                    Assert (-not $run.Process.HasExited) "CLI exited before printing the attach PID: $log"
+                    Start-Sleep -Milliseconds 100
+                } while ($clock.Elapsed.TotalSeconds -lt 300)
+                Assert $pidMatch.Success "CLI did not print debugger instructions. See $($run.Directory)."
+                $runnerId = [int] $pidMatch.Groups[1].Value
+                Start-Sleep -Seconds 3
+                Assert (-not $run.Process.HasExited) 'Debugger wait exceeded --timeout and stopped the host.'
+                $runner = Get-Process -Id $runnerId
+                try {
+                    Assert (-not $runner.HasExited -and $runnerId -ne $run.Process.Id) `
+                        'Printed PID is not a live Runner process.'
+                    Assert (-not (Test-Path -LiteralPath $marker)) 'Process-launch hook ran before debugger attachment.'
+                    Assert ($null -eq (Get-Result $run) -and -not (Test-Path -LiteralPath $png)) `
+                        'Runner rendered before debugger attachment.'
+                    Stop-Process -Id $runnerId
+                    Assert ($runner.WaitForExit(5000)) 'Waiting Runner did not stop.'
+                }
+                finally { $runner.Dispose() }
+                if (-not $watch) {
+                    Wait-Exit $run -Expected 1 -Seconds 15
+                    Assert ((Read-Log $run) -match 'runner exited before completing') `
+                        'One-shot debugger wait did not report Runner exit.'
+                }
+                else {
+                    Start-Sleep -Seconds 2
+                    Assert ((Read-Log $run) -match 'runner exited on its own') `
+                        'Watching debugger wait did not report Runner exit.'
+                }
+            }
+        }
+
         $null = Run-Case 'probe completion stops visible Runner' {
             $fixture = Join-Path $workspace 'probe success.cs'
             Write-ProbeFixture $fixture
@@ -934,17 +986,79 @@ try {
             Assert-NoRunner
         }
 
+        $null = Run-Case 'requests have no default timeout' {
+            $runs = @()
+            $release = Join-Path $workspace 'release stalled probes.txt'
+            foreach ($watch in @($false, $true)) {
+                $name = if ($watch) { 'no-timeout-watch' } else { 'no-timeout-one-shot' }
+                $fixture = Join-Path $workspace "$name.cs"
+                $report = Join-Path $workspace "$name.jsonl"
+                Write-ProbeFixture $fixture -Mode Timeout
+                $source = [IO.File]::ReadAllText($fixture).Replace(
+                    'await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken.None);',
+                    "while (!System.IO.File.Exists(@`"$release`")) await Task.Delay(100, cancellationToken);")
+                [IO.File]::WriteAllText($fixture, $source)
+                $arguments = @($fixture, '--wasdk', $WasdkVersion, '--payload', 'none',
+                    '--unpackaged', '--results', $report)
+                if (-not $watch) { $arguments += '--no-watch' }
+                $run = Start-Logged $name $exe $arguments
+                $null = Wait-ProbeEvents $report {
+                    param($events)
+                    @($events | Where-Object { $_.type -eq 'result' }).Count -eq 1
+                } -Seconds 30
+                $runnerMatch = [regex]::Match((Read-Log $run), 'running.*pid (\d+)')
+                Assert $runnerMatch.Success 'CLI did not print the stalled Runner PID.'
+                $runs += [pscustomobject]@{
+                    Run = $run; Report = $report; Watch = $watch
+                    Runner = Get-Process -Id ([int] $runnerMatch.Groups[1].Value)
+                }
+            }
+            try {
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    foreach ($entry in $runs) {
+                        $entry.Runner.Refresh()
+                        Assert (-not $entry.Run.Process.HasExited -and -not $entry.Runner.HasExited) `
+                            'A stalled request stopped without an explicit timeout.'
+                        Assert ($null -eq (Get-Result $entry.Run)) 'The stalled probe completed before release.'
+                    }
+                    Start-Sleep -Milliseconds 250
+                } while ($clock.Elapsed.TotalSeconds -lt 65)
+                [IO.File]::WriteAllText($release, 'continue')
+                foreach ($entry in $runs) {
+                    if (-not $entry.Watch) { Wait-Exit $entry.Run -Seconds 15 }
+                    $null = Wait-ProbeEvents $entry.Report {
+                        param($events)
+                        @($events | Where-Object { $_.type -eq 'complete' }).Count -eq 1
+                    }
+                    $null = Assert-ProbeReport $entry.Report 'passed' 1 0
+                }
+            }
+            finally {
+                foreach ($entry in $runs) { $entry.Runner.Dispose() }
+            }
+        }
+
         $null = Run-Case 'probe timeout stops unresponsive Runner' {
             $fixture = Join-Path $workspace 'probe timeout.cs'
             Write-ProbeFixture $fixture -Mode Timeout
-            $report = Join-Path $workspace 'probe timeout.jsonl'
-            $run = Start-Logged 'probe-timeout' $exe @($fixture, '--wasdk', $WasdkVersion,
-                '--payload', 'none', '--unpackaged', '--no-watch', '--timeout', '6', '--results', $report)
-            Wait-Exit $run -Expected 1 -Seconds 20
-            Assert ((Read-Log $run) -match 'within 6 seconds') `
-                'CLI did not report the configured probe timeout.'
-            $null = Assert-ProbeReport $report 'timedOut' 1 0 -Completed $false
-            Assert-NoRunner
+            foreach ($watch in @($false, $true)) {
+                $name = if ($watch) { 'probe-timeout-watch' } else { 'probe-timeout-one-shot' }
+                $report = Join-Path $workspace "$name.jsonl"
+                $arguments = @($fixture, '--wasdk', $WasdkVersion, '--payload', 'none',
+                    '--unpackaged', '--timeout', '6', '--results', $report)
+                if (-not $watch) { $arguments += '--no-watch' }
+                $run = Start-Logged $name $exe $arguments
+                if (-not $watch) { Wait-Exit $run -Expected 1 -Seconds 20 }
+                $null = Wait-ProbeEvents $report {
+                    param($events)
+                    @($events | Where-Object { $_.type -eq 'complete' }).Count -eq 1
+                } -Seconds 20
+                Assert ((Read-Log $run) -match 'within 6 seconds') `
+                    'CLI did not report the configured probe timeout.'
+                $null = Assert-ProbeReport $report 'timedOut' 1 0 -Completed $false
+                Assert-NoRunner
+            }
         }
 
         $null = Run-Case 'direct DLL payload paths and validation' {

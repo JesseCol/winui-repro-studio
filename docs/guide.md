@@ -275,7 +275,8 @@ standalone commands and do not launch a preview.
 | `--headless` | Cloak the Runner and save `ReproStudio.png` in the invoking working directory after each render. |
 | `--screenshot <path.png>` | Choose a screenshot path, relative to the invoking working directory. Also works without `--headless`. |
 | `--results <path.jsonl>` | Create a new incremental structured-results journal, relative to the invoking working directory. Existing files are not overwritten. |
-| `--timeout <seconds>` | Maximum time for rendering, `ProbeAsync`, and capture. Defaults to 60. |
+| `--timeout <seconds>` | Opt-in maximum time for rendering, `ProbeAsync`, and capture. No timeout by default, so debugger pauses do not kill the Runner. Ignored with `--wait-for-debugger`. |
+| `--wait-for-debugger` | Wait for a managed or native debugger before Runner initialization. Print the PID on every launch. Disable request timeouts so breakpoints do not kill the Runner. |
 | `--no-watch` | Skip watching. A probe waits for completion and stops the Runner. An interactive visible repro remains open. |
 | `--provision-only` | Prepare the runner, then exit without launching. Warms the cache. |
 | `--clear-cache` | Delete provisioned runners first (downloads are kept). |
@@ -292,6 +293,19 @@ instead. If the runner dies on its own, the console says so and prints whatever
 the runner appended to its crash log.
 
 Ctrl+C stops the runner and unregisters the package.
+
+To debug startup or repro code, run:
+
+```powershell
+dotnet run -- samples\hello.cs --wait-for-debugger
+```
+
+Attach Visual Studio or WinDbg to the **Runner PID** printed by the host, not
+the host PID. Set breakpoints, then continue execution. The Runner waits before
+COM wrappers, `OnProcessLaunch`, and WinUI initialization. This also works with
+`--packaged`, `--headless`, and `--no-watch`. Request timeouts stay disabled for
+the session, including after attachment. Each relaunched Runner waits again and
+gets a new PID; saving a live edit in the same process does not wait again.
 
 Package identity is shared per Windows user, so only one host can own packaged
 mode at a time, even with separate caches. A second host reports the conflict
@@ -751,7 +765,8 @@ animation, image, or DWM update has settled; await the event or delay needed by
 the behavior being measured.
 
 With `--no-watch`, a probe keeps the CLI attached until it completes, throws,
-crashes, or reaches `--timeout`. The CLI then stops that Runner. A requested
+crashes, or reaches an explicit `--timeout`. There is no request timeout by
+default. The CLI then stops that Runner. A requested
 screenshot is captured after the probe completes. In watch mode, each save
 cancels the old request and runs the new probe in the same Runner.
 
